@@ -477,8 +477,11 @@ select {
 }
 
 /* ---- TipTap Rich Editor Prose ---- */
+/* Extend left hit-area by 44px so hovering from text to the ⋮⋮ handle never leaves the wrapper */
 .rich-editor-wrap {
   position: relative;
+  padding-left: 44px;
+  margin-left: -44px;
 }
 
 .tiptap-prose {
@@ -658,7 +661,7 @@ select {
 /* ---- Buried Block Action Handle & Contextual Popover (Row 9B) ---- */
 .block-handle-btn {
   position: absolute;
-  left: -32px;
+  left: 12px;
   width: 22px;
   height: 22px;
   display: flex;
@@ -685,7 +688,7 @@ select {
 
 .block-menu-popover {
   position: absolute;
-  left: -32px;
+  left: 12px;
   width: 212px;
   background: var(--surface-card);
   border: 1px solid var(--border-strong);

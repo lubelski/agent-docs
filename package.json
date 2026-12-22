@@ -14,6 +14,7 @@
     "start": "node dist/server/server/index.js",
     "cli": "tsx src/server/cli.ts",
     "test": "vitest run",
+    "test:ui": "node scripts/test-ui.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
     "render:screenshots": "node scripts/render-screenshots.mjs"
   },
