@@ -254,7 +254,7 @@ export function RichEditor({
     const stageScroll = stage?.scrollTop ?? 0;
 
     return {
-      left: Math.max(0, Math.min(wrapRect.width - 150, startCoords.left - wrapRect.left)),
+      left: Math.max(44, Math.min(wrapRect.width - 150, startCoords.left - wrapRect.left)),
       top: Math.max(24, startCoords.top - wrapRect.top),
       anchor,
       targetTop: stageRect ? Math.max(16, Math.round(startCoords.top - stageRect.top + stageScroll - 16)) : 40,
@@ -291,6 +291,9 @@ export function RichEditor({
   // Subtle hover detection for the single buried `⋮⋮` block handle (Row 9B)
   const handleMouseMove = (e: React.MouseEvent) => {
     if (blockMenuOpen || !editor || !wrapRef.current) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest?.('.block-handle-btn, .block-menu-popover')) return;
+
     const proseEl = wrapRef.current.querySelector('.tiptap-prose');
     if (!proseEl) return;
 
@@ -299,7 +302,7 @@ export function RichEditor({
     const children = Array.from(proseEl.children) as HTMLElement[];
     for (const child of children) {
       const r = child.getBoundingClientRect();
-      if (mouseY >= r.top - 4 && mouseY <= r.bottom + 4) {
+      if (mouseY >= r.top - 6 && mouseY <= r.bottom + 6) {
         const pos = editor.view.posAtDOM(child, 0);
         const $pos = editor.state.doc.resolve(Math.max(1, Math.min(pos, editor.state.doc.content.size)));
         const topPos = $pos.depth >= 1 ? $pos.before(1) : 0;

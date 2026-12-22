@@ -83,5 +83,6 @@ npm run cli -- list-tokens
   - `AUTH_DISABLED=1 npm run dev` — run backend (`:4173`) + Vite dev server (`:5173`) without login locally
   - `npm run typecheck` — check both client and server TypeScript configs
   - `npm test` — run Vitest unit and integration tests
+  - `npm run test:ui` — run headless Playwright UI interaction tests (hover-to-handle bridge, zero-jump commenting, Rich/Markdown highlight sync)
   - `npm run build` — build frontend (`dist/web`) and server (`dist/server`)
   - `npm run render:screenshots` — run built server, assert `0px` layout shift on commenting, and write screenshots to `docs/renders/`
