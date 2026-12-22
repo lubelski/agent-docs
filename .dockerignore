@@ -1,0 +1,10 @@
+node_modules
+dist
+data
+docs/renders
+.git
+.wt
+*.db
+*.db-shm
+*.db-wal
+.env

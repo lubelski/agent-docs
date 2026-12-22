@@ -1,0 +1,742 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  CommentMessage,
+  CommentThread,
+  DocumentRecord,
+  DocumentSummary,
+  TextQuoteAnchor,
+} from '../shared/types.js';
+import { buildPlainTextMap } from '../shared/markdownMap.js';
+import { resolveAnchor, shiftHintOffset } from '../shared/anchor.js';
+
+export interface UserRow {
+  id: string;
+  username: string;
+  displayName: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+export interface ApiTokenRow {
+  id: string;
+  name: string;
+  authorName: string;
+  tokenHash: string;
+  createdAt: string;
+}
+
+export interface PatchOp {
+  old_string: string;
+  new_string: string;
+}
+
+export class ConflictError extends Error {
+  readonly currentRevision: number;
+  constructor(message: string, currentRevision: number) {
+    super(message);
+    this.name = 'ConflictError';
+    this.currentRevision = currentRevision;
+  }
+}
+
+export class NotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotFoundError';
+  }
+}
+
+export class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ValidationError';
+  }
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function slugify(input: string): string {
+  const s = input
+    .toLowerCase()
+    .replace(/\.md$/i, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return s || 'untitled';
+}
+
+function titleFromMarkdown(content: string, fallback: string): string {
+  const match = content.match(/^#\s+(.+)$/m);
+  if (match && match[1].trim()) return match[1].trim();
+  return fallback;
+}
+
+export const WELCOME_DOC_CONTENT = `# Welcome to agent-docs
+
+agent-docs is a calm, self-hosted Markdown workspace built for human–agent writing and inline commenting loops.
+
+## How it works
+
+Select any phrase in this document and press **⌘⌥M** (or click **Comment**) to leave an inline note. The document column stays fixed to the pixel while threads sit in the reserved right margin.
+
+Agents connect over **MCP** (\`/mcp\`) or the HTTP API to read the document with open comments injected inline, apply targeted Markdown patches, reply to threads, and resolve them.
+
+## Editing modes
+
+- **Rich mode** keeps reading first: hover a block's left margin to reveal the \`⋮⋮\` block menu for turning blocks into headings, lists, quotes, code blocks, or tables.
+- **Markdown mode** switches the same column to syntax-highlighted monospaced Markdown while keeping comments highlighted in place.
+
+\`\`\`bash
+# Run behind Tailscale Serve (transport only; app auth is orthogonal)
+docker compose up -d
+tailscale serve --bg http://127.0.0.1:4173
+\`\`\`
+
+| Surface | Primary use | Auth |
+| --- | --- | --- |
+| Browser UI | Reading, inline commenting, light editing | Username & password session cookie |
+| MCP / HTTP API | Agent drafts, targeted patches, thread replies | Scoped Bearer token |
+`;
+
+export class DocStore {
+  readonly db: DatabaseSync;
+
+  constructor(dbPath: string) {
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+    `);
+    this.migrate();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS documents (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        author TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_revisions_doc ON revisions(doc_id, revision);
+
+      CREATE TABLE IF NOT EXISTS comment_threads (
+        id TEXT PRIMARY KEY,
+        doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'resolved')),
+        anchor_exact TEXT NOT NULL,
+        anchor_prefix TEXT NOT NULL,
+        anchor_suffix TEXT NOT NULL,
+        anchor_hint_offset INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_threads_doc ON comment_threads(doc_id, status);
+
+      CREATE TABLE IF NOT EXISTS comment_messages (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES comment_threads(id) ON DELETE CASCADE,
+        author TEXT NOT NULL,
+        author_type TEXT NOT NULL CHECK(author_type IN ('human', 'agent')),
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_messages_thread ON comment_messages(thread_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS api_tokens (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  seedWelcomeIfEmpty(): void {
+    const row = this.db.prepare('SELECT COUNT(*) as count FROM documents').get() as { count: number };
+    if (row.count === 0) {
+      this.createDocument({
+        title: 'Welcome to agent-docs',
+        slug: 'welcome',
+        content: WELCOME_DOC_CONTENT,
+        author: 'system',
+      });
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // ---- Documents ----
+
+  listDocuments(): DocumentSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT d.id, d.slug, d.title, d.revision, d.updated_at, d.updated_by,
+                (SELECT COUNT(*) FROM comment_threads t WHERE t.doc_id = d.id AND t.status = 'open') AS open_comment_count
+         FROM documents d
+         ORDER BY d.updated_at DESC`,
+      )
+      .all() as Array<{
+        id: string;
+        slug: string;
+        title: string;
+        revision: number;
+        updated_at: string;
+        updated_by: string;
+        open_comment_count: number;
+      }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      title: r.title,
+      revision: r.revision,
+      updatedAt: r.updated_at,
+      updatedBy: r.updated_by,
+      openCommentCount: Number(r.open_comment_count),
+    }));
+  }
+
+  getDocument(idOrSlug: string): DocumentRecord | null {
+    const r = this.db
+      .prepare('SELECT * FROM documents WHERE id = ? OR slug = ? LIMIT 1')
+      .get(idOrSlug, idOrSlug) as
+      | {
+          id: string;
+          slug: string;
+          title: string;
+          content: string;
+          revision: number;
+          created_at: string;
+          updated_at: string;
+          updated_by: string;
+        }
+      | undefined;
+
+    if (!r) return null;
+    return {
+      id: r.id,
+      slug: r.slug,
+      title: r.title,
+      content: r.content,
+      revision: r.revision,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      updatedBy: r.updated_by,
+    };
+  }
+
+  private uniqueSlug(base: string): string {
+    const clean = slugify(base);
+    let candidate = clean;
+    let n = 2;
+    while (this.db.prepare('SELECT 1 FROM documents WHERE slug = ?').get(candidate)) {
+      candidate = `${clean}-${n++}`;
+    }
+    return candidate;
+  }
+
+  createDocument(input: { title?: string; slug?: string; content?: string; author: string }): DocumentRecord {
+    const id = crypto.randomUUID();
+    const content = input.content ?? `# ${input.title || 'Untitled'}\n\n`;
+    const title = (input.title?.trim() || titleFromMarkdown(content, 'Untitled')).slice(0, 200);
+    const slug = this.uniqueSlug(input.slug?.trim() || title);
+    const ts = nowIso();
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO documents (id, slug, title, content, revision, created_at, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, 1, ?, ?, ?)`,
+        )
+        .run(id, slug, title, content, ts, ts, input.author);
+
+      this.db
+        .prepare(
+          `INSERT INTO revisions (doc_id, revision, content, author, created_at)
+           VALUES (?, 1, ?, ?, ?)`,
+        )
+        .run(id, content, input.author, ts);
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      id,
+      slug,
+      title,
+      content,
+      revision: 1,
+      createdAt: ts,
+      updatedAt: ts,
+      updatedBy: input.author,
+    };
+  }
+
+  updateDocument(
+    idOrSlug: string,
+    input: {
+      content?: string;
+      patches?: PatchOp[];
+      title?: string;
+      expectedRevision?: number;
+      author: string;
+    },
+  ): DocumentRecord {
+    const existing = this.getDocument(idOrSlug);
+    if (!existing) throw new NotFoundError(`Document not found: ${idOrSlug}`);
+
+    if (input.expectedRevision !== undefined && input.expectedRevision !== existing.revision) {
+      throw new ConflictError(
+        `Revision conflict: expected ${input.expectedRevision}, current is ${existing.revision}`,
+        existing.revision,
+      );
+    }
+
+    let nextContent = existing.content;
+    if (input.patches && input.patches.length > 0) {
+      for (const patch of input.patches) {
+        const idx = nextContent.indexOf(patch.old_string);
+        if (idx < 0) {
+          throw new ValidationError(`Patch target not found: ${JSON.stringify(patch.old_string.slice(0, 80))}`);
+        }
+        const secondIdx = nextContent.indexOf(patch.old_string, idx + 1);
+        if (secondIdx >= 0) {
+          throw new ValidationError(
+            `Patch target matches multiple places; include more surrounding context: ${JSON.stringify(patch.old_string.slice(0, 80))}`,
+          );
+        }
+        nextContent =
+          nextContent.slice(0, idx) + patch.new_string + nextContent.slice(idx + patch.old_string.length);
+      }
+    } else if (input.content !== undefined) {
+      nextContent = input.content;
+    }
+
+    const nextTitle = (input.title?.trim() || titleFromMarkdown(nextContent, existing.title)).slice(0, 200);
+    const nextRevision = existing.revision + 1;
+    const ts = nowIso();
+
+    // Deterministically shift open comment hint offsets through the plain-text diff
+    const oldPlain = buildPlainTextMap(existing.content).plainText;
+    const newPlain = buildPlainTextMap(nextContent).plainText;
+
+    const openThreads = this.db
+      .prepare(`SELECT id, anchor_hint_offset FROM comment_threads WHERE doc_id = ?`)
+      .all(existing.id) as Array<{ id: string; anchor_hint_offset: number }>;
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `UPDATE documents SET title = ?, content = ?, revision = ?, updated_at = ?, updated_by = ?
+           WHERE id = ?`,
+        )
+        .run(nextTitle, nextContent, nextRevision, ts, input.author, existing.id);
+
+      this.db
+        .prepare(
+          `INSERT INTO revisions (doc_id, revision, content, author, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(existing.id, nextRevision, nextContent, input.author, ts);
+
+      const updateHint = this.db.prepare(`UPDATE comment_threads SET anchor_hint_offset = ? WHERE id = ?`);
+      for (const t of openThreads) {
+        const shifted = shiftHintOffset(oldPlain, newPlain, t.anchor_hint_offset);
+        if (shifted !== t.anchor_hint_offset) {
+          updateHint.run(shifted, t.id);
+        }
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      ...existing,
+      title: nextTitle,
+      content: nextContent,
+      revision: nextRevision,
+      updatedAt: ts,
+      updatedBy: input.author,
+    };
+  }
+
+  deleteDocument(idOrSlug: string): void {
+    const existing = this.getDocument(idOrSlug);
+    if (!existing) throw new NotFoundError(`Document not found: ${idOrSlug}`);
+    this.db.prepare('DELETE FROM documents WHERE id = ?').run(existing.id);
+  }
+
+  // ---- Comment Threads & Messages ----
+
+  listThreads(idOrSlug: string, status?: 'open' | 'resolved'): CommentThread[] {
+    const doc = this.getDocument(idOrSlug);
+    if (!doc) throw new NotFoundError(`Document not found: ${idOrSlug}`);
+
+    const map = buildPlainTextMap(doc.content);
+    const threadRows = (
+      status
+        ? this.db
+            .prepare('SELECT * FROM comment_threads WHERE doc_id = ? AND status = ? ORDER BY anchor_hint_offset ASC, created_at ASC')
+            .all(doc.id, status)
+        : this.db
+            .prepare('SELECT * FROM comment_threads WHERE doc_id = ? ORDER BY anchor_hint_offset ASC, created_at ASC')
+            .all(doc.id)
+    ) as Array<{
+      id: string;
+      doc_id: string;
+      status: 'open' | 'resolved';
+      anchor_exact: string;
+      anchor_prefix: string;
+      anchor_suffix: string;
+      anchor_hint_offset: number;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    const msgStmt = this.db.prepare('SELECT * FROM comment_messages WHERE thread_id = ? ORDER BY created_at ASC');
+
+    return threadRows.map((t) => {
+      const anchor: TextQuoteAnchor = {
+        exact: t.anchor_exact,
+        prefix: t.anchor_prefix,
+        suffix: t.anchor_suffix,
+        hintOffset: t.anchor_hint_offset,
+      };
+      const msgs = (msgStmt.all(t.id) as Array<{
+        id: string;
+        thread_id: string;
+        author: string;
+        author_type: 'human' | 'agent';
+        body: string;
+        created_at: string;
+      }>).map<CommentMessage>((m) => ({
+        id: m.id,
+        threadId: m.thread_id,
+        author: m.author,
+        authorType: m.author_type,
+        body: m.body,
+        createdAt: m.created_at,
+      }));
+
+      return {
+        id: t.id,
+        docId: t.doc_id,
+        status: t.status,
+        anchor,
+        resolved: resolveAnchor(doc.content, anchor, map),
+        createdAt: t.created_at,
+        updatedAt: t.updated_at,
+        messages: msgs,
+      };
+    });
+  }
+
+  getThread(threadId: string): CommentThread | null {
+    const t = this.db.prepare('SELECT * FROM comment_threads WHERE id = ?').get(threadId) as
+      | {
+          id: string;
+          doc_id: string;
+          status: 'open' | 'resolved';
+          anchor_exact: string;
+          anchor_prefix: string;
+          anchor_suffix: string;
+          anchor_hint_offset: number;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!t) return null;
+    const doc = this.getDocument(t.doc_id);
+    const anchor: TextQuoteAnchor = {
+      exact: t.anchor_exact,
+      prefix: t.anchor_prefix,
+      suffix: t.anchor_suffix,
+      hintOffset: t.anchor_hint_offset,
+    };
+
+    const msgs = (
+      this.db
+        .prepare('SELECT * FROM comment_messages WHERE thread_id = ? ORDER BY created_at ASC')
+        .all(t.id) as Array<{
+        id: string;
+        thread_id: string;
+        author: string;
+        author_type: 'human' | 'agent';
+        body: string;
+        created_at: string;
+      }>
+    ).map<CommentMessage>((m) => ({
+      id: m.id,
+      threadId: m.thread_id,
+      author: m.author,
+      authorType: m.author_type,
+      body: m.body,
+      createdAt: m.created_at,
+    }));
+
+    return {
+      id: t.id,
+      docId: t.doc_id,
+      status: t.status,
+      anchor,
+      resolved: doc ? resolveAnchor(doc.content, anchor) : undefined,
+      createdAt: t.created_at,
+      updatedAt: t.updated_at,
+      messages: msgs,
+    };
+  }
+
+  createThread(
+    idOrSlug: string,
+    input: {
+      anchor: TextQuoteAnchor;
+      body: string;
+      author: string;
+      authorType: 'human' | 'agent';
+    },
+  ): CommentThread {
+    const doc = this.getDocument(idOrSlug);
+    if (!doc) throw new NotFoundError(`Document not found: ${idOrSlug}`);
+    if (!input.anchor.exact.trim()) throw new ValidationError('Anchor exact quote must be non-empty');
+    if (!input.body.trim()) throw new ValidationError('Comment body must be non-empty');
+
+    const threadId = `c_${crypto.randomBytes(6).toString('hex')}`;
+    const msgId = `m_${crypto.randomBytes(6).toString('hex')}`;
+    const ts = nowIso();
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO comment_threads
+           (id, doc_id, status, anchor_exact, anchor_prefix, anchor_suffix, anchor_hint_offset, created_at, updated_at)
+           VALUES (?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          threadId,
+          doc.id,
+          input.anchor.exact,
+          input.anchor.prefix ?? '',
+          input.anchor.suffix ?? '',
+          input.anchor.hintOffset ?? 0,
+          ts,
+          ts,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO comment_messages (id, thread_id, author, author_type, body, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(msgId, threadId, input.author, input.authorType, input.body.trim(), ts);
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getThread(threadId)!;
+  }
+
+  addMessage(
+    threadId: string,
+    input: { author: string; authorType: 'human' | 'agent'; body: string },
+  ): CommentThread {
+    const existing = this.getThread(threadId);
+    if (!existing) throw new NotFoundError(`Thread not found: ${threadId}`);
+    if (!input.body.trim()) throw new ValidationError('Reply body must be non-empty');
+
+    const msgId = `m_${crypto.randomBytes(6).toString('hex')}`;
+    const ts = nowIso();
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO comment_messages (id, thread_id, author, author_type, body, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(msgId, threadId, input.author, input.authorType, input.body.trim(), ts);
+
+      this.db.prepare('UPDATE comment_threads SET updated_at = ? WHERE id = ?').run(ts, threadId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getThread(threadId)!;
+  }
+
+  setThreadStatus(threadId: string, status: 'open' | 'resolved'): CommentThread {
+    const existing = this.getThread(threadId);
+    if (!existing) throw new NotFoundError(`Thread not found: ${threadId}`);
+    const ts = nowIso();
+    this.db.prepare('UPDATE comment_threads SET status = ?, updated_at = ? WHERE id = ?').run(status, ts, threadId);
+    return this.getThread(threadId)!;
+  }
+
+  // ---- Users, Sessions, API Tokens ----
+
+  countUsers(): number {
+    const r = this.db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
+    return Number(r.count);
+  }
+
+  upsertUser(username: string, displayName: string, passwordHash: string): UserRow {
+    const existing = this.getUserByUsername(username);
+    const ts = nowIso();
+    if (existing) {
+      this.db
+        .prepare('UPDATE users SET display_name = ?, password_hash = ? WHERE id = ?')
+        .run(displayName, passwordHash, existing.id);
+      return { ...existing, displayName, passwordHash };
+    }
+    const id = crypto.randomUUID();
+    this.db
+      .prepare('INSERT INTO users (id, username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(id, username, displayName, passwordHash, ts);
+    return { id, username, displayName, passwordHash, createdAt: ts };
+  }
+
+  getUserByUsername(username: string): UserRow | null {
+    const r = this.db.prepare('SELECT * FROM users WHERE username = ?').get(username) as
+      | { id: string; username: string; display_name: string; password_hash: string; created_at: string }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      passwordHash: r.password_hash,
+      createdAt: r.created_at,
+    };
+  }
+
+  createSession(userId: string, tokenHash: string, ttlDays = 30): void {
+    const ts = nowIso();
+    const expires = new Date(Date.now() + ttlDays * 86400 * 1000).toISOString();
+    this.db
+      .prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+      .run(tokenHash, userId, expires, ts);
+  }
+
+  getSessionUser(tokenHash: string): UserRow | null {
+    const r = this.db
+      .prepare(
+        `SELECT u.id, u.username, u.display_name, u.password_hash, u.created_at, s.expires_at
+         FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ?`,
+      )
+      .get(tokenHash) as
+      | {
+          id: string;
+          username: string;
+          display_name: string;
+          password_hash: string;
+          created_at: string;
+          expires_at: string;
+        }
+      | undefined;
+
+    if (!r) return null;
+    if (r.expires_at < nowIso()) {
+      this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      return null;
+    }
+    return {
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      passwordHash: r.password_hash,
+      createdAt: r.created_at,
+    };
+  }
+
+  deleteSession(tokenHash: string): void {
+    this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  }
+
+  createApiToken(name: string, authorName: string, tokenHash: string): ApiTokenRow {
+    const id = crypto.randomUUID();
+    const ts = nowIso();
+    this.db
+      .prepare('INSERT INTO api_tokens (id, name, author_name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(id, name, authorName, tokenHash, ts);
+    return { id, name, authorName, tokenHash, createdAt: ts };
+  }
+
+  findApiToken(tokenHash: string): ApiTokenRow | null {
+    const r = this.db.prepare('SELECT * FROM api_tokens WHERE token_hash = ?').get(tokenHash) as
+      | { id: string; name: string; author_name: string; token_hash: string; created_at: string }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      name: r.name,
+      authorName: r.author_name,
+      tokenHash: r.token_hash,
+      createdAt: r.created_at,
+    };
+  }
+
+  listApiTokens(): Array<Omit<ApiTokenRow, 'tokenHash'>> {
+    const rows = this.db
+      .prepare('SELECT id, name, author_name, created_at FROM api_tokens ORDER BY created_at DESC')
+      .all() as Array<{ id: string; name: string; author_name: string; created_at: string }>;
+    return rows.map((r) => ({ id: r.id, name: r.name, authorName: r.author_name, createdAt: r.created_at }));
+  }
+}

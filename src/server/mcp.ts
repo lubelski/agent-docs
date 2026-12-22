@@ -1,0 +1,230 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import type { Request, Response } from 'express';
+import { z } from 'zod';
+import type { DocStore } from './db.js';
+import type { LiveHub } from './ws.js';
+import { buildPlainTextMap } from '../shared/markdownMap.js';
+import { createTextQuoteAnchor, renderAnnotatedMarkdown } from '../shared/anchor.js';
+
+export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: string): McpServer {
+  const server = new McpServer({
+    name: 'agent-docs',
+    version: '0.1.0',
+  });
+
+  server.tool('list_documents', 'List all Markdown documents with their revision and open comment counts.', {}, async () => {
+    const docs = store.listDocuments();
+    return {
+      content: [{ type: 'text', text: JSON.stringify(docs, null, 2) }],
+    };
+  });
+
+  server.tool(
+    'read_document',
+    'Read a document by ID or slug. Returns clean Markdown plus an annotated view with open inline comment threads injected right at their anchored text.',
+    {
+      doc: z.string().describe('Document ID or slug'),
+      include_resolved: z.boolean().optional().describe('Include resolved threads in the threads list (default false)'),
+    },
+    async ({ doc, include_resolved }) => {
+      const record = store.getDocument(doc);
+      if (!record) {
+        return { content: [{ type: 'text', text: `Document not found: ${doc}` }], isError: true };
+      }
+      const threads = store.listThreads(record.id, include_resolved ? undefined : 'open');
+      const annotated = renderAnnotatedMarkdown(record.content, threads);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                id: record.id,
+                slug: record.slug,
+                title: record.title,
+                revision: record.revision,
+                updatedAt: record.updatedAt,
+                updatedBy: record.updatedBy,
+                annotatedMarkdown: annotated,
+                rawMarkdown: record.content,
+                threads: threads.map((t) => ({
+                  id: t.id,
+                  status: t.status,
+                  quote: t.anchor.exact,
+                  anchorStatus: t.resolved?.status ?? 'orphaned',
+                  messages: t.messages,
+                })),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.tool(
+    'create_document',
+    'Create a new Markdown document.',
+    {
+      title: z.string().describe('Document title'),
+      content: z.string().describe('Initial Markdown content'),
+      slug: z.string().optional().describe('Optional URL slug'),
+      author: z.string().optional().describe('Optional author name'),
+    },
+    async ({ title, content, slug, author }) => {
+      const created = store.createDocument({
+        title,
+        content,
+        slug,
+        author: author?.trim() || defaultAuthor,
+      });
+      hub.broadcast({ type: 'doc_list_updated' });
+      return { content: [{ type: 'text', text: JSON.stringify(created, null, 2) }] };
+    },
+  );
+
+  server.tool(
+    'edit_document',
+    'Edit an existing Markdown document using targeted search/replace patches (preferred to preserve anchors) or full content replacement.',
+    {
+      doc: z.string().describe('Document ID or slug'),
+      patches: z
+        .array(
+          z.object({
+            old_string: z.string().describe('Exact substring to replace'),
+            new_string: z.string().describe('Replacement text'),
+          }),
+        )
+        .optional()
+        .describe('Targeted search/replace patches'),
+      content: z.string().optional().describe('Full replacement Markdown content (use only if rewriting most of the doc)'),
+      expected_revision: z.number().int().optional().describe('Optional optimistic concurrency revision check'),
+      author: z.string().optional().describe('Optional author name'),
+    },
+    async ({ doc, patches, content, expected_revision, author }) => {
+      try {
+        const updated = store.updateDocument(doc, {
+          patches,
+          content,
+          expectedRevision: expected_revision,
+          author: author?.trim() || defaultAuthor,
+        });
+        hub.broadcast({ type: 'doc_updated', docId: updated.id, revision: updated.revision, updatedBy: updated.updatedBy });
+        hub.broadcast({ type: 'threads_updated', docId: updated.id });
+        hub.broadcast({ type: 'doc_list_updated' });
+        return { content: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'add_comment',
+    'Start a new inline comment thread anchored to a quote in the document.',
+    {
+      doc: z.string().describe('Document ID or slug'),
+      quote: z.string().describe('Exact text snippet from the rendered document to anchor onto'),
+      body: z.string().describe('Comment message'),
+      author: z.string().optional().describe('Optional author name'),
+    },
+    async ({ doc, quote, body, author }) => {
+      const record = store.getDocument(doc);
+      if (!record) return { content: [{ type: 'text', text: `Document not found: ${doc}` }], isError: true };
+      const { plainText } = buildPlainTextMap(record.content);
+      const idx = plainText.indexOf(quote);
+      const anchor =
+        idx >= 0
+          ? createTextQuoteAnchor(plainText, idx, idx + quote.length)
+          : { exact: quote, prefix: '', suffix: '', hintOffset: 0 };
+      const thread = store.createThread(record.id, {
+        anchor,
+        body,
+        author: author?.trim() || defaultAuthor,
+        authorType: 'agent',
+      });
+      hub.broadcast({ type: 'threads_updated', docId: record.id });
+      hub.broadcast({ type: 'doc_list_updated' });
+      return { content: [{ type: 'text', text: JSON.stringify(thread, null, 2) }] };
+    },
+  );
+
+  server.tool(
+    'reply_to_comment',
+    'Reply to an existing comment thread.',
+    {
+      thread_id: z.string().describe('Thread ID (e.g. c_abc123)'),
+      body: z.string().describe('Reply message'),
+      author: z.string().optional().describe('Optional author name'),
+    },
+    async ({ thread_id, body, author }) => {
+      try {
+        const updated = store.addMessage(thread_id, {
+          author: author?.trim() || defaultAuthor,
+          authorType: 'agent',
+          body,
+        });
+        hub.broadcast({ type: 'threads_updated', docId: updated.docId });
+        return { content: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'resolve_comment',
+    'Mark an open comment thread as resolved.',
+    { thread_id: z.string().describe('Thread ID to resolve') },
+    async ({ thread_id }) => {
+      try {
+        const updated = store.setThreadStatus(thread_id, 'resolved');
+        hub.broadcast({ type: 'threads_updated', docId: updated.docId });
+        hub.broadcast({ type: 'doc_list_updated' });
+        return { content: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'reopen_comment',
+    'Reopen a previously resolved comment thread.',
+    { thread_id: z.string().describe('Thread ID to reopen') },
+    async ({ thread_id }) => {
+      try {
+        const updated = store.setThreadStatus(thread_id, 'open');
+        hub.broadcast({ type: 'threads_updated', docId: updated.docId });
+        hub.broadcast({ type: 'doc_list_updated' });
+        return { content: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+    },
+  );
+
+  return server;
+}
+
+/**
+ * Stateless Streamable HTTP MCP handler mounted at POST /mcp.
+ */
+export function createMcpExpressHandler(store: DocStore, hub: LiveHub) {
+  return async (req: Request, res: Response) => {
+    const author = req.authUser?.displayName || 'Claude';
+    const server = createMcpServer(store, hub, author);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+    res.on('close', () => {
+      transport.close().catch(() => {});
+      server.close().catch(() => {});
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  };
+}

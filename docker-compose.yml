@@ -1,0 +1,17 @@
+services:
+  agent-docs:
+    build: .
+    restart: unless-stopped
+    ports:
+      # Bind to loopback only; expose across machines with `tailscale serve --bg http://127.0.0.1:4173`
+      - "127.0.0.1:4173:4173"
+    environment:
+      - AGENT_DOCS_DB=/data/agent-docs.db
+      - AGENT_DOCS_USER=${AGENT_DOCS_USER:-admin}
+      - AGENT_DOCS_PASS=${AGENT_DOCS_PASS:?Set AGENT_DOCS_PASS in .env}
+      - AGENT_DOCS_DISPLAY_NAME=${AGENT_DOCS_DISPLAY_NAME:-Admin}
+      - AGENT_DOCS_TOKEN=${AGENT_DOCS_TOKEN:?Set AGENT_DOCS_TOKEN in .env}
+      - AGENT_DOCS_AGENT_NAME=${AGENT_DOCS_AGENT_NAME:-Claude}
+      - AGENT_DOCS_SECURE_COOKIE=${AGENT_DOCS_SECURE_COOKIE:-1}
+    volumes:
+      - ./data:/data
