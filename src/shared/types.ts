@@ -34,10 +34,21 @@ export interface CommentThread {
   messages: CommentMessage[];
 }
 
+export interface FolderRecord {
+  id: string;
+  name: string;
+  parentId: string | null;
+  ownerId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DocumentSummary {
   id: string;
   slug: string;
   title: string;
+  folderId: string | null;
+  folderPath: string[];
   revision: number;
   updatedAt: string;
   updatedBy: string;
@@ -49,6 +60,8 @@ export interface DocumentRecord {
   slug: string;
   title: string;
   content: string;
+  folderId: string | null;
+  folderPath: string[];
   revision: number;
   createdAt: string;
   updatedAt: string;

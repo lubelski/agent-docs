@@ -39,6 +39,7 @@ interface Props {
   docId: string;
   content: string;
   revision: number;
+  sheetScale?: number;
   openThreads: CommentThread[];
   activeThreadId: string | null;
   onChangeMarkdown: (nextMarkdown: string) => void;
@@ -51,6 +52,7 @@ export function MarkdownEditor({
   docId,
   content,
   revision,
+  sheetScale = 1,
   openThreads,
   activeThreadId,
   onChangeMarkdown,
@@ -81,16 +83,18 @@ export function MarkdownEditor({
 
     const coords = view.coordsAtPos(sel.from);
     if (!coords) return null;
-    const hostRect = hostRef.current.getBoundingClientRect();
-    const stage = hostRef.current.closest('.scroll-stage');
+    const hostEl = hostRef.current;
+    const hostRect = hostEl.getBoundingClientRect();
+    const localScale = hostEl.offsetWidth > 0 ? hostRect.width / hostEl.offsetWidth : 1;
+    const stage = hostEl.closest('.scroll-stage');
     const stageRect = stage?.getBoundingClientRect();
     const stageScroll = stage?.scrollTop ?? 0;
 
     return {
-      left: Math.max(0, Math.min(hostRect.width - 150, coords.left - hostRect.left)),
-      top: Math.max(24, coords.top - hostRect.top),
+      left: Math.max(0, Math.min(hostEl.offsetWidth - 150, (coords.left - hostRect.left) / localScale)),
+      top: Math.max(24, (coords.top - hostRect.top) / localScale),
       anchor,
-      targetTop: stageRect ? Math.max(16, Math.round(coords.top - stageRect.top + stageScroll - 16)) : 40,
+      targetTop: stageRect ? Math.max(28, Math.round(coords.top - stageRect.top + stageScroll - 16)) : 40,
     };
   }, []);
 
@@ -198,12 +202,12 @@ export function MarkdownEditor({
       for (const r of ranges) {
         const coords = view.coordsAtPos(r.from);
         if (coords) {
-          tops[r.id] = Math.max(16, Math.round(coords.top - stageRect.top + scrollTop - 16));
+          tops[r.id] = Math.max(28, Math.round(coords.top - stageRect.top + scrollTop - 16));
         }
       }
       onAnchorTopsChange(tops);
     });
-  }, [openThreads, activeThreadId, content, onAnchorTopsChange]);
+  }, [openThreads, activeThreadId, content, sheetScale, onAnchorTopsChange]);
 
   // Cmd+Option+M / Ctrl+Alt+M shortcut in Markdown mode
   useEffect(() => {

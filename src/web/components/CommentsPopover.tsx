@@ -1,10 +1,14 @@
 import React, { useState } from 'react';
 import type { CommentThread } from '../../shared/types';
 import { formatRelativeTime } from '../api';
+import { PopoverCaret } from './Icons';
 
 interface Props {
   openThreads: CommentThread[];
   resolvedThreads: CommentThread[];
+  showCards: boolean;
+  caretRight?: number;
+  onToggleShowCards: () => void;
   onSelectOpen: (threadId: string) => void;
   onReopen: (threadId: string) => Promise<void>;
   onClose: () => void;
@@ -13,6 +17,9 @@ interface Props {
 export function CommentsPopover({
   openThreads,
   resolvedThreads,
+  showCards,
+  caretRight = 72,
+  onToggleShowCards,
   onSelectOpen,
   onReopen,
   onClose,
@@ -21,7 +28,29 @@ export function CommentsPopover({
   const list = tab === 'open' ? openThreads : resolvedThreads;
 
   return (
-    <div className="comments-popover" role="dialog" aria-label="Document comments">
+    <div
+      className="comments-popover"
+      role="dialog"
+      aria-label="Document comments"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <PopoverCaret style={{ right: caretRight }} />
+
+      {/* Top toggle: Show cards */}
+      <div className="popover-toggle-row">
+        <span className="popover-toggle-label">Show cards</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={showCards}
+          aria-label="Show cards"
+          className={`toggle-switch ${showCards ? 'on' : ''}`}
+          onClick={onToggleShowCards}
+        >
+          <span className="toggle-thumb" />
+        </button>
+      </div>
+
       <div className="popover-tabs">
         <button
           type="button"
@@ -46,7 +75,8 @@ export function CommentsPopover({
           </div>
         ) : (
           list.map((t) => {
-            const first = t.messages[0];
+            const latest = t.messages[t.messages.length - 1];
+            const count = t.messages.length;
             const quote =
               t.anchor.exact.length > 76 ? `${t.anchor.exact.slice(0, 73)}…` : t.anchor.exact;
             return (
@@ -62,7 +92,7 @@ export function CommentsPopover({
               >
                 <div className="popover-item-header">
                   <span>
-                    {first?.author || 'Comment'} · {formatRelativeTime(t.updatedAt)}
+                    {count} {count === 1 ? 'comment' : 'comments'} · {formatRelativeTime(t.updatedAt)}
                   </span>
                   {tab === 'resolved' && (
                     <button
@@ -83,7 +113,11 @@ export function CommentsPopover({
                     {quote}
                   </div>
                 </div>
-                {first && <div className="popover-item-body">{first.body}</div>}
+                {latest && (
+                  <div className="popover-item-body">
+                    {latest.authorType === 'agent' ? `${latest.author}: ${latest.body}` : latest.body}
+                  </div>
+                )}
               </div>
             );
           })
