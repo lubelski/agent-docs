@@ -3,6 +3,7 @@ import type {
   CommentThread,
   DocumentRecord,
   DocumentSummary,
+  FolderRecord,
   TextQuoteAnchor,
 } from '../shared/types';
 
@@ -36,9 +37,26 @@ export const api = {
 
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
-  listDocs: () => request<{ documents: DocumentSummary[] }>('/api/docs'),
+  listDocs: () => request<{ documents: DocumentSummary[]; folders: FolderRecord[] }>('/api/docs'),
 
-  createDoc: (input: { title?: string; content?: string }) =>
+  listFolders: () => request<{ folders: FolderRecord[] }>('/api/folders'),
+
+  createFolder: (input: { name: string; parentId?: string | null }) =>
+    request<{ folder: FolderRecord }>('/api/folders', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateFolder: (id: string, input: { name?: string; parentId?: string | null }) =>
+    request<{ folder: FolderRecord }>(`/api/folders/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
+
+  deleteFolder: (id: string) =>
+    request<{ ok: boolean }>(`/api/folders/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  createDoc: (input: { title?: string; content?: string; folderId?: string | null }) =>
     request<{ document: DocumentRecord }>('/api/docs', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -47,7 +65,7 @@ export const api = {
   getDoc: (id: string) =>
     request<{ document: DocumentRecord; threads: CommentThread[] }>(`/api/docs/${encodeURIComponent(id)}`),
 
-  updateDoc: (id: string, input: { content: string; expectedRevision?: number }) =>
+  updateDoc: (id: string, input: { content?: string; title?: string; folderId?: string | null; expectedRevision?: number }) =>
     request<{ document: DocumentRecord; threads: CommentThread[] }>(`/api/docs/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
@@ -77,12 +95,12 @@ export const api = {
 
 export function formatRelativeTime(iso: string): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (diffSec < 45) return 'just now';
+  if (diffSec < 45) return 'now';
   const min = Math.floor(diffSec / 60);
-  if (min < 60) return `${min}m ago`;
+  if (min < 60) return `${min}m`;
   const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
+  if (hr < 24) return `${hr}h`;
   const days = Math.floor(hr / 24);
-  if (days < 30) return `${days}d ago`;
+  if (days < 30) return `${days}d`;
   return new Date(iso).toLocaleDateString();
 }

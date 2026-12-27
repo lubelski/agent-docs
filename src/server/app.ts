@@ -122,20 +122,74 @@ export function createApp({ store, authConfig, staticDir }: AppOptions) {
   // ---- Protected API ----
   const authGuard = requireAuth(store, authConfig);
 
-  app.get('/api/docs', authGuard, (_req, res) => {
-    res.json({ documents: store.listDocuments() });
+  // ---- Folders ----
+  app.get('/api/folders', authGuard, (_req, res) => {
+    res.json({ folders: store.listFolders() });
   });
 
-  app.post('/api/docs', authGuard, (req, res) => {
-    const { title, slug, content } = req.body ?? {};
-    const doc = store.createDocument({
-      title: typeof title === 'string' ? title : undefined,
-      slug: typeof slug === 'string' ? slug : undefined,
-      content: typeof content === 'string' ? content : undefined,
-      author: req.authUser!.displayName,
-    });
-    hub.broadcast({ type: 'doc_list_updated' });
-    res.status(201).json({ document: doc });
+  app.post('/api/folders', authGuard, (req, res, next) => {
+    try {
+      const { name, parentId } = req.body ?? {};
+      if (typeof name !== 'string') {
+        throw new ValidationError('name is required');
+      }
+      const folder = store.createFolder({
+        name,
+        parentId: typeof parentId === 'string' ? parentId : null,
+        ownerId: req.authUser?.username ?? null,
+      });
+      hub.broadcast({ type: 'doc_list_updated' });
+      res.status(201).json({ folder });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/folders/:id', authGuard, (req, res, next) => {
+    try {
+      const body = req.body ?? {};
+      const folder = store.updateFolder(String(req.params.id), {
+        name: typeof body.name === 'string' ? body.name : undefined,
+        parentId: 'parentId' in body ? (typeof body.parentId === 'string' ? body.parentId : null) : undefined,
+      });
+      hub.broadcast({ type: 'doc_list_updated' });
+      res.json({ folder });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/folders/:id', authGuard, (req, res, next) => {
+    try {
+      store.deleteFolder(String(req.params.id));
+      hub.broadcast({ type: 'doc_list_updated' });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ---- Documents ----
+  app.get('/api/docs', authGuard, (_req, res) => {
+    res.json({ documents: store.listDocuments(), folders: store.listFolders() });
+  });
+
+  app.post('/api/docs', authGuard, (req, res, next) => {
+    try {
+      const { title, slug, content, folderId } = req.body ?? {};
+      const doc = store.createDocument({
+        title: typeof title === 'string' ? title : undefined,
+        slug: typeof slug === 'string' ? slug : undefined,
+        content: typeof content === 'string' ? content : undefined,
+        folderId: typeof folderId === 'string' ? folderId : null,
+        ownerId: req.authUser?.username ?? null,
+        author: req.authUser!.displayName,
+      });
+      hub.broadcast({ type: 'doc_list_updated' });
+      res.status(201).json({ document: doc });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.get('/api/docs/:id', authGuard, (req, res) => {
@@ -155,11 +209,13 @@ export function createApp({ store, authConfig, staticDir }: AppOptions) {
 
   app.patch('/api/docs/:id', authGuard, (req, res, next) => {
     try {
-      const { content, patches, title, expectedRevision } = req.body ?? {};
+      const body = req.body ?? {};
+      const { content, patches, title, expectedRevision } = body;
       const updated = store.updateDocument(String(req.params.id), {
         content: typeof content === 'string' ? content : undefined,
         patches: Array.isArray(patches) ? patches : undefined,
         title: typeof title === 'string' ? title : undefined,
+        folderId: 'folderId' in body ? (typeof body.folderId === 'string' ? body.folderId : null) : undefined,
         expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined,
         author: req.authUser!.displayName,
       });

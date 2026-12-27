@@ -7,6 +7,7 @@ import type {
   CommentThread,
   DocumentRecord,
   DocumentSummary,
+  FolderRecord,
   TextQuoteAnchor,
 } from '../shared/types.js';
 import { buildPlainTextMap } from '../shared/markdownMap.js';
@@ -122,11 +123,24 @@ export class DocStore {
 
   private migrate(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS folders (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
+        owner_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id, name);
+
       CREATE TABLE IF NOT EXISTS documents (
         id TEXT PRIMARY KEY,
         slug TEXT NOT NULL UNIQUE,
         title TEXT NOT NULL,
         content TEXT NOT NULL,
+        folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+        owner_id TEXT,
         revision INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -199,6 +213,18 @@ export class DocStore {
     if (!tokenColumns.some((c) => c.name === 'expires_at')) {
       this.db.exec('ALTER TABLE api_tokens ADD COLUMN expires_at TEXT');
     }
+
+    // Safe additive column migrations for pre-existing SQLite databases
+    const docCols = (
+      this.db.prepare(`PRAGMA table_info(documents)`).all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    if (!docCols.includes('folder_id')) {
+      this.db.exec(`ALTER TABLE documents ADD COLUMN folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL;`);
+    }
+    if (!docCols.includes('owner_id')) {
+      this.db.exec(`ALTER TABLE documents ADD COLUMN owner_id TEXT;`);
+    }
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_documents_folder ON documents(folder_id);`);
   }
 
   seedWelcomeIfEmpty(): void {
@@ -217,12 +243,237 @@ export class DocStore {
     this.db.close();
   }
 
+  // ---- Folders ----
+
+  private buildFolderPathMap(): Map<string, string[]> {
+    const folders = this.listFolders();
+    const byId = new Map<string, FolderRecord>();
+    for (const f of folders) byId.set(f.id, f);
+
+    const cache = new Map<string, string[]>();
+    const resolvePath = (id: string): string[] => {
+      const cached = cache.get(id);
+      if (cached) return cached;
+      const parts: string[] = [];
+      const seen = new Set<string>();
+      let cur: FolderRecord | undefined = byId.get(id);
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        parts.unshift(cur.name);
+        cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+      }
+      cache.set(id, parts);
+      return parts;
+    };
+
+    for (const f of folders) resolvePath(f.id);
+    return cache;
+  }
+
+  private validateFolderName(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) throw new ValidationError('Folder name must be non-empty');
+    if (trimmed.length > 120) throw new ValidationError('Folder name is too long');
+    if (trimmed.includes('/') || trimmed.includes('\\')) {
+      throw new ValidationError('Folder name cannot contain path separators');
+    }
+    if (trimmed === '.' || trimmed === '..') {
+      throw new ValidationError('Invalid folder name');
+    }
+    return trimmed;
+  }
+
+  private findSiblingFolder(name: string, parentId: string | null, excludeId?: string): FolderRecord | null {
+    const row = (
+      parentId === null
+        ? this.db
+            .prepare(`SELECT * FROM folders WHERE parent_id IS NULL AND LOWER(name) = LOWER(?) LIMIT 1`)
+            .get(name)
+        : this.db
+            .prepare(`SELECT * FROM folders WHERE parent_id = ? AND LOWER(name) = LOWER(?) LIMIT 1`)
+            .get(parentId, name)
+    ) as
+      | {
+          id: string;
+          name: string;
+          parent_id: string | null;
+          owner_id: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row || (excludeId && row.id === excludeId)) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      parentId: row.parent_id,
+      ownerId: row.owner_id,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listFolders(): FolderRecord[] {
+    const rows = this.db
+      .prepare(`SELECT id, name, parent_id, owner_id, created_at, updated_at FROM folders ORDER BY name COLLATE NOCASE ASC, created_at ASC`)
+      .all() as Array<{
+      id: string;
+      name: string;
+      parent_id: string | null;
+      owner_id: string | null;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      parentId: r.parent_id,
+      ownerId: r.owner_id,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  getFolder(id: string): FolderRecord | null {
+    const r = this.db
+      .prepare(`SELECT id, name, parent_id, owner_id, created_at, updated_at FROM folders WHERE id = ? LIMIT 1`)
+      .get(id) as
+      | {
+          id: string;
+          name: string;
+          parent_id: string | null;
+          owner_id: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      name: r.name,
+      parentId: r.parent_id,
+      ownerId: r.owner_id,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  createFolder(input: { name: string; parentId?: string | null; ownerId?: string | null }): FolderRecord {
+    const name = this.validateFolderName(input.name);
+    const parentId = input.parentId ?? null;
+    if (parentId !== null && !this.getFolder(parentId)) {
+      throw new NotFoundError(`Parent folder not found: ${parentId}`);
+    }
+    if (this.findSiblingFolder(name, parentId)) {
+      throw new ValidationError(`A folder named "${name}" already exists here`);
+    }
+
+    const id = `fld_${crypto.randomBytes(6).toString('hex')}`;
+    const ts = nowIso();
+    const ownerId = input.ownerId ?? null;
+    this.db
+      .prepare(
+        `INSERT INTO folders (id, name, parent_id, owner_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, name, parentId, ownerId, ts, ts);
+
+    return { id, name, parentId, ownerId, createdAt: ts, updatedAt: ts };
+  }
+
+  updateFolder(id: string, input: { name?: string; parentId?: string | null }): FolderRecord {
+    const existing = this.getFolder(id);
+    if (!existing) throw new NotFoundError(`Folder not found: ${id}`);
+
+    const nextName = input.name !== undefined ? this.validateFolderName(input.name) : existing.name;
+    const nextParentId = input.parentId !== undefined ? input.parentId : existing.parentId;
+
+    if (nextParentId !== null) {
+      if (nextParentId === id) {
+        throw new ValidationError('Folder cannot be its own parent');
+      }
+      const targetParent = this.getFolder(nextParentId);
+      if (!targetParent) {
+        throw new NotFoundError(`Parent folder not found: ${nextParentId}`);
+      }
+      // Walk up ancestors of targetParent to reject cycles
+      let cur: FolderRecord | null = targetParent;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur.id)) {
+        if (cur.id === id) {
+          throw new ValidationError('Cannot move a folder into one of its descendants');
+        }
+        seen.add(cur.id);
+        cur = cur.parentId ? this.getFolder(cur.parentId) : null;
+      }
+    }
+
+    if (this.findSiblingFolder(nextName, nextParentId, id)) {
+      throw new ValidationError(`A folder named "${nextName}" already exists here`);
+    }
+
+    const ts = nowIso();
+    this.db
+      .prepare(`UPDATE folders SET name = ?, parent_id = ?, updated_at = ? WHERE id = ?`)
+      .run(nextName, nextParentId, ts, id);
+
+    return {
+      ...existing,
+      name: nextName,
+      parentId: nextParentId,
+      updatedAt: ts,
+    };
+  }
+
+  deleteFolder(id: string): void {
+    const existing = this.getFolder(id);
+    if (!existing) throw new NotFoundError(`Folder not found: ${id}`);
+    const ts = nowIso();
+
+    this.db.exec('BEGIN');
+    try {
+      // Reparent child folders and documents to parent_id before deleting so nothing is destroyed
+      this.db
+        .prepare(`UPDATE folders SET parent_id = ?, updated_at = ? WHERE parent_id = ?`)
+        .run(existing.parentId, ts, id);
+      this.db
+        .prepare(`UPDATE documents SET folder_id = ? WHERE folder_id = ?`)
+        .run(existing.parentId, id);
+      this.db.prepare(`DELETE FROM folders WHERE id = ?`).run(id);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  ensureFolderPath(pathString: string, ownerId?: string | null): FolderRecord | null {
+    const segments = pathString
+      .split('/')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (segments.length === 0) return null;
+
+    let parentId: string | null = null;
+    let current: FolderRecord | null = null;
+    for (const seg of segments) {
+      const valid = this.validateFolderName(seg);
+      const existing = this.findSiblingFolder(valid, parentId);
+      current = existing ?? this.createFolder({ name: valid, parentId, ownerId });
+      parentId = current.id;
+    }
+    return current;
+  }
+
   // ---- Documents ----
 
   listDocuments(): DocumentSummary[] {
+    const pathMap = this.buildFolderPathMap();
     const rows = this.db
       .prepare(
-        `SELECT d.id, d.slug, d.title, d.revision, d.updated_at, d.updated_by,
+        `SELECT d.id, d.slug, d.title, d.folder_id, d.revision, d.updated_at, d.updated_by,
                 (SELECT COUNT(*) FROM comment_threads t WHERE t.doc_id = d.id AND t.status = 'open') AS open_comment_count
          FROM documents d
          ORDER BY d.updated_at DESC`,
@@ -231,6 +482,7 @@ export class DocStore {
         id: string;
         slug: string;
         title: string;
+        folder_id: string | null;
         revision: number;
         updated_at: string;
         updated_by: string;
@@ -241,6 +493,8 @@ export class DocStore {
       id: r.id,
       slug: r.slug,
       title: r.title,
+      folderId: r.folder_id ?? null,
+      folderPath: r.folder_id ? (pathMap.get(r.folder_id) ?? []) : [],
       revision: r.revision,
       updatedAt: r.updated_at,
       updatedBy: r.updated_by,
@@ -257,6 +511,7 @@ export class DocStore {
           slug: string;
           title: string;
           content: string;
+          folder_id: string | null;
           revision: number;
           created_at: string;
           updated_at: string;
@@ -265,11 +520,15 @@ export class DocStore {
       | undefined;
 
     if (!r) return null;
+    const folderId = r.folder_id ?? null;
+    const folderPath = folderId ? (this.buildFolderPathMap().get(folderId) ?? []) : [];
     return {
       id: r.id,
       slug: r.slug,
       title: r.title,
       content: r.content,
+      folderId,
+      folderPath,
       revision: r.revision,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
@@ -287,21 +546,34 @@ export class DocStore {
     return candidate;
   }
 
-  createDocument(input: { title?: string; slug?: string; content?: string; author: string }): DocumentRecord {
+  createDocument(input: {
+    title?: string;
+    slug?: string;
+    content?: string;
+    folderId?: string | null;
+    ownerId?: string | null;
+    author: string;
+  }): DocumentRecord {
+    const folderId = input.folderId ?? null;
+    if (folderId !== null && !this.getFolder(folderId)) {
+      throw new NotFoundError(`Folder not found: ${folderId}`);
+    }
+
     const id = crypto.randomUUID();
     const content = input.content ?? `# ${input.title || 'Untitled'}\n\n`;
     const title = (input.title?.trim() || titleFromMarkdown(content, 'Untitled')).slice(0, 200);
     const slug = this.uniqueSlug(input.slug?.trim() || title);
+    const ownerId = input.ownerId ?? null;
     const ts = nowIso();
 
     this.db.exec('BEGIN');
     try {
       this.db
         .prepare(
-          `INSERT INTO documents (id, slug, title, content, revision, created_at, updated_at, updated_by)
-           VALUES (?, ?, ?, ?, 1, ?, ?, ?)`,
+          `INSERT INTO documents (id, slug, title, content, folder_id, owner_id, revision, created_at, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
         )
-        .run(id, slug, title, content, ts, ts, input.author);
+        .run(id, slug, title, content, folderId, ownerId, ts, ts, input.author);
 
       this.db
         .prepare(
@@ -316,11 +588,14 @@ export class DocStore {
       throw err;
     }
 
+    const folderPath = folderId ? (this.buildFolderPathMap().get(folderId) ?? []) : [];
     return {
       id,
       slug,
       title,
       content,
+      folderId,
+      folderPath,
       revision: 1,
       createdAt: ts,
       updatedAt: ts,
@@ -334,6 +609,7 @@ export class DocStore {
       content?: string;
       patches?: PatchOp[];
       title?: string;
+      folderId?: string | null;
       expectedRevision?: number;
       author: string;
     },
@@ -346,6 +622,11 @@ export class DocStore {
         `Revision conflict: expected ${input.expectedRevision}, current is ${existing.revision}`,
         existing.revision,
       );
+    }
+
+    const nextFolderId = input.folderId !== undefined ? input.folderId : existing.folderId;
+    if (nextFolderId !== null && !this.getFolder(nextFolderId)) {
+      throw new NotFoundError(`Folder not found: ${nextFolderId}`);
     }
 
     let nextContent = existing.content;
@@ -384,10 +665,10 @@ export class DocStore {
     try {
       this.db
         .prepare(
-          `UPDATE documents SET title = ?, content = ?, revision = ?, updated_at = ?, updated_by = ?
+          `UPDATE documents SET title = ?, content = ?, folder_id = ?, revision = ?, updated_at = ?, updated_by = ?
            WHERE id = ?`,
         )
-        .run(nextTitle, nextContent, nextRevision, ts, input.author, existing.id);
+        .run(nextTitle, nextContent, nextFolderId, nextRevision, ts, input.author, existing.id);
 
       this.db
         .prepare(
@@ -410,10 +691,13 @@ export class DocStore {
       throw err;
     }
 
+    const folderPath = nextFolderId ? (this.buildFolderPathMap().get(nextFolderId) ?? []) : [];
     return {
       ...existing,
       title: nextTitle,
       content: nextContent,
+      folderId: nextFolderId,
+      folderPath,
       revision: nextRevision,
       updatedAt: ts,
       updatedBy: input.author,

@@ -116,6 +116,7 @@ interface Props {
   docId: string;
   content: string;
   revision: number;
+  sheetScale?: number;
   openThreads: CommentThread[];
   activeThreadId: string | null;
   onChangeMarkdown: (nextMarkdown: string) => void;
@@ -130,6 +131,7 @@ export function RichEditor({
   docId,
   content,
   revision,
+  sheetScale = 1,
   openThreads,
   activeThreadId,
   onChangeMarkdown,
@@ -224,7 +226,7 @@ export function RichEditor({
       cancelAnimationFrame(id);
       window.removeEventListener('resize', measureAnchorTops);
     };
-  }, [measureAnchorTops, content, activeThreadId]);
+  }, [measureAnchorTops, content, activeThreadId, sheetScale]);
 
   // Build TextQuoteAnchor from current TipTap selection
   const buildSelectionAnchor = useCallback((): SelectionPillPos | null => {
@@ -248,16 +250,18 @@ export function RichEditor({
     if (!anchor.exact.trim()) return null;
 
     const startCoords = editor.view.coordsAtPos(from);
-    const wrapRect = wrapRef.current.getBoundingClientRect();
-    const stage = wrapRef.current.closest('.scroll-stage');
+    const wrapEl = wrapRef.current;
+    const wrapRect = wrapEl.getBoundingClientRect();
+    const localScale = wrapEl.offsetWidth > 0 ? wrapRect.width / wrapEl.offsetWidth : 1;
+    const stage = wrapEl.closest('.scroll-stage');
     const stageRect = stage?.getBoundingClientRect();
     const stageScroll = stage?.scrollTop ?? 0;
 
     return {
-      left: Math.max(44, Math.min(wrapRect.width - 150, startCoords.left - wrapRect.left)),
-      top: Math.max(24, startCoords.top - wrapRect.top),
+      left: Math.max(44, Math.min(wrapEl.offsetWidth - 150, (startCoords.left - wrapRect.left) / localScale)),
+      top: Math.max(24, (startCoords.top - wrapRect.top) / localScale),
       anchor,
-      targetTop: stageRect ? Math.max(16, Math.round(startCoords.top - stageRect.top + stageScroll - 16)) : 40,
+      targetTop: stageRect ? Math.max(28, Math.round(startCoords.top - stageRect.top + stageScroll - 16)) : 40,
     };
   }, [editor]);
 
@@ -297,7 +301,9 @@ export function RichEditor({
     const proseEl = wrapRef.current.querySelector('.tiptap-prose');
     if (!proseEl) return;
 
-    const wrapRect = wrapRef.current.getBoundingClientRect();
+    const wrapEl = wrapRef.current;
+    const wrapRect = wrapEl.getBoundingClientRect();
+    const localScale = wrapEl.offsetWidth > 0 ? wrapRect.width / wrapEl.offsetWidth : 1;
     const mouseY = e.clientY;
     const children = Array.from(proseEl.children) as HTMLElement[];
     for (const child of children) {
@@ -311,7 +317,7 @@ export function RichEditor({
           setHoveredBlock({
             pos: topPos,
             nodeType: node.type.name,
-            top: Math.round(r.top - wrapRect.top + 2),
+            top: Math.round((r.top - wrapRect.top) / localScale + 2),
             language: typeof node.attrs?.language === 'string' ? node.attrs.language : 'text',
           });
         }
