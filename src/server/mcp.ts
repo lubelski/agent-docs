@@ -13,12 +13,39 @@ export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: st
     version: '0.1.0',
   });
 
-  server.tool('list_documents', 'List all Markdown documents with their revision and open comment counts.', {}, async () => {
-    const docs = store.listDocuments();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(docs, null, 2) }],
-    };
-  });
+  server.tool(
+    'list_documents',
+    'List all Markdown documents (with folderId, folderPath, revision, and open comment counts) and folders.',
+    {},
+    async () => {
+      const documents = store.listDocuments();
+      const folders = store.listFolders();
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ documents, folders }, null, 2) }],
+      };
+    },
+  );
+
+  server.tool(
+    'create_folder',
+    'Create a folder (optionally nested inside a parent folder) for organizing documents.',
+    {
+      name: z.string().describe('Folder name'),
+      parent_id: z.string().nullable().optional().describe('Optional parent folder ID'),
+    },
+    async ({ name, parent_id }) => {
+      try {
+        const folder = store.createFolder({
+          name,
+          parentId: parent_id ?? null,
+        });
+        hub.broadcast({ type: 'doc_list_updated' });
+        return { content: [{ type: 'text', text: JSON.stringify(folder, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+    },
+  );
 
   server.tool(
     'read_document',
@@ -43,6 +70,8 @@ export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: st
                 id: record.id,
                 slug: record.slug,
                 title: record.title,
+                folderId: record.folderId,
+                folderPath: record.folderPath,
                 revision: record.revision,
                 updatedAt: record.updatedAt,
                 updatedBy: record.updatedBy,
@@ -67,22 +96,33 @@ export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: st
 
   server.tool(
     'create_document',
-    'Create a new Markdown document.',
+    'Create a new Markdown document, optionally inside a folder by folder_id or folder_path (e.g. "architecture" or "specs/mobile").',
     {
       title: z.string().describe('Document title'),
       content: z.string().describe('Initial Markdown content'),
       slug: z.string().optional().describe('Optional URL slug'),
+      folder_id: z.string().nullable().optional().describe('Optional parent folder ID'),
+      folder_path: z.string().optional().describe('Optional slash-separated folder path to create/reuse (e.g. "architecture/drafts")'),
       author: z.string().optional().describe('Optional author name'),
     },
-    async ({ title, content, slug, author }) => {
-      const created = store.createDocument({
-        title,
-        content,
-        slug,
-        author: author?.trim() || defaultAuthor,
-      });
-      hub.broadcast({ type: 'doc_list_updated' });
-      return { content: [{ type: 'text', text: JSON.stringify(created, null, 2) }] };
+    async ({ title, content, slug, folder_id, folder_path, author }) => {
+      try {
+        let resolvedFolderId: string | null = folder_id ?? null;
+        if (!resolvedFolderId && folder_path) {
+          resolvedFolderId = store.ensureFolderPath(folder_path)?.id ?? null;
+        }
+        const created = store.createDocument({
+          title,
+          content,
+          slug,
+          folderId: resolvedFolderId,
+          author: author?.trim() || defaultAuthor,
+        });
+        hub.broadcast({ type: 'doc_list_updated' });
+        return { content: [{ type: 'text', text: JSON.stringify(created, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
     },
   );
 

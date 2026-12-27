@@ -4,16 +4,25 @@ import type {
   CommentThread,
   DocumentRecord,
   DocumentSummary,
+  FolderRecord,
   ServerEvent,
   TextQuoteAnchor,
 } from '../shared/types';
-import { api, formatRelativeTime } from './api';
+import { api } from './api';
 import { LoginScreen } from './components/LoginScreen';
 import { RichEditor } from './components/RichEditor';
 import { MarkdownEditor } from './components/MarkdownEditor';
 import { CommentGutter } from './components/CommentGutter';
 import { CommentsPopover } from './components/CommentsPopover';
+import { FileTree } from './components/FileTree';
+import { DocumentMenu } from './components/DocumentMenu';
+import { MobileCommentsDrawer } from './components/MobileCommentsDrawer';
+import { DotsIcon, SidebarIcon } from './components/Icons';
 import type { ComposerDraft } from './components/ThreadCard';
+
+const CANONICAL_SHEET_WIDTH = 780;
+const SCALE_THRESHOLD_WIDTH = 828;
+const MOBILE_BREAKPOINT = 640;
 
 export function App() {
   const [authChecked, setAuthChecked] = useState(false);
@@ -21,21 +30,106 @@ export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
 
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
+  const [folders, setFolders] = useState<FolderRecord[]>([]);
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null);
   const [threads, setThreads] = useState<CommentThread[]>([]);
   const [viewMode, setViewMode] = useState<'rich' | 'markdown'>('rich');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [popoverOpen, setPopoverOpen] = useState(false);
+
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    height: typeof window !== 'undefined' ? window.innerHeight : 820,
+  }));
+
+  const [filesMode, setFilesMode] = useState<'closed' | 'popover' | 'docked'>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 1320 ? 'docked' : 'closed',
+  );
+  const [showCards, setShowCards] = useState(true);
+  const [commentsPopoverOpen, setCommentsPopoverOpen] = useState(false);
+  const [docMenuOpen, setDocMenuOpen] = useState(false);
+
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileDrawerView, setMobileDrawerView] = useState<'list' | 'thread' | 'composer'>('list');
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [composer, setComposer] = useState<ComposerDraft | null>(null);
   const [anchorTops, setAnchorTops] = useState<Record<string, number>>({});
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'conflict'>('saved');
 
+  const [naturalSheetHeight, setNaturalSheetHeight] = useState<number>(0);
+  const [commentLayerHeight, setCommentLayerHeight] = useState<number>(0);
+  const [commentsCaretRight, setCommentsCaretRight] = useState<number>(72);
+  const [filesCaretLeft, setFilesCaretLeft] = useState<number>(24);
+
   const saveTimerRef = useRef<number | null>(null);
   const activeDocRef = useRef<DocumentRecord | null>(null);
   activeDocRef.current = activeDoc;
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const filesBtnRef = useRef<HTMLButtonElement>(null);
+  const commentsBtnRef = useRef<HTMLButtonElement>(null);
+
+  const isMobile = viewport.width < MOBILE_BREAKPOINT;
+  const sheetScale = useMemo(() => {
+    if (isMobile) return 1;
+    if (viewport.width < SCALE_THRESHOLD_WIDTH) {
+      return Math.max(0.5, (viewport.width - 32) / CANONICAL_SHEET_WIDTH);
+    }
+    return 1;
+  }, [isMobile, viewport.width]);
+
+  // Track viewport size for proportional scaling and mobile breakpoint
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Keep natural sheet height synced with ResizeObserver so scaled height wrapper matches visual height
+  useEffect(() => {
+    const el = sheetRef.current;
+    if (!el) return;
+    const update = () => setNaturalSheetHeight(el.offsetHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeDoc?.id, viewMode, isMobile]);
+
+  // Measure caret alignment for Files popover & Comments popover
+  useEffect(() => {
+    if (filesMode === 'popover' && filesBtnRef.current) {
+      const rect = filesBtnRef.current.getBoundingClientRect();
+      const popoverLeft = isMobile ? 12 : 14;
+      setFilesCaretLeft(Math.max(12, Math.round(rect.left + rect.width / 2 - popoverLeft - 8)));
+    }
+  }, [filesMode, isMobile, viewport.width]);
+
+  useEffect(() => {
+    if (commentsPopoverOpen && commentsBtnRef.current) {
+      const rect = commentsBtnRef.current.getBoundingClientRect();
+      const popoverRight = 14;
+      const btnCenterFromRight = viewport.width - (rect.left + rect.width / 2);
+      setCommentsCaretRight(Math.max(14, Math.round(btnCenterFromRight - popoverRight - 8)));
+    }
+  }, [commentsPopoverOpen, viewport.width, threads.length]);
+
+  // Global keyboard shortcuts: Cmd+M / Ctrl+M toggles Rich <-> Markdown; Escape closes popovers
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        setViewMode((m) => (m === 'rich' ? 'markdown' : 'rich'));
+      } else if (e.key === 'Escape') {
+        setDocMenuOpen(false);
+        setCommentsPopoverOpen(false);
+        setFilesMode((m) => (m === 'popover' ? 'closed' : m));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // 1. Check auth on mount
   useEffect(() => {
@@ -55,11 +149,13 @@ export function App() {
     setSaveState('saved');
     setComposer(null);
     setActiveThreadId(null);
+    setMobileDrawerOpen(false);
   }, []);
 
   const refreshDocList = useCallback(async () => {
-    const { documents } = await api.listDocs();
+    const { documents, folders: loadedFolders } = await api.listDocs();
     setDocs(documents);
+    setFolders(loadedFolders);
     return documents;
   }, []);
 
@@ -73,7 +169,7 @@ export function App() {
     });
   }, [user, refreshDocList, loadDoc]);
 
-  // 3. WebSocket live updates (agent edits, replies, resolves appear live!)
+  // 3. WebSocket live updates
   useEffect(() => {
     if (!user) return;
     let ws: WebSocket | null = null;
@@ -155,10 +251,50 @@ export function App() {
     [refreshDocList],
   );
 
-  const handleNewDoc = async () => {
-    const { document } = await api.createDoc({ title: 'Untitled', content: '# Untitled\n\n' });
+  const handleNewDoc = async (folderId: string | null) => {
+    const { document } = await api.createDoc({
+      title: 'Untitled',
+      content: '# Untitled\n\n',
+      folderId,
+    });
     await refreshDocList();
     await loadDoc(document.id);
+  };
+
+  const handleNewFolder = async (name: string, parentId: string | null) => {
+    await api.createFolder({ name, parentId });
+    await refreshDocList();
+  };
+
+  const handleCopyMarkdown = () => {
+    if (!activeDoc) return;
+    void navigator.clipboard?.writeText(activeDoc.content);
+  };
+
+  const handleExportMarkdown = () => {
+    if (!activeDoc) return;
+    const blob = new Blob([activeDoc.content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeDoc.slug}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDeleteDocument = async () => {
+    if (!activeDoc) return;
+    const targetId = activeDoc.id;
+    await api.deleteDoc(targetId);
+    const remaining = await refreshDocList();
+    if (remaining.length > 0) {
+      await loadDoc(remaining[0].id);
+    } else {
+      setActiveDoc(null);
+      setThreads([]);
+    }
   };
 
   const handleCreateThread = async (anchor: TextQuoteAnchor, body: string) => {
@@ -167,6 +303,10 @@ export function App() {
     setThreads((prev) => [...prev, thread]);
     setComposer(null);
     setActiveThreadId(thread.id);
+    if (isMobile) {
+      setMobileDrawerView('thread');
+      setMobileDrawerOpen(true);
+    }
     void refreshDocList();
   };
 
@@ -186,17 +326,67 @@ export function App() {
     const { thread } = await api.setThreadStatus(threadId, 'open');
     setThreads((prev) => prev.map((t) => (t.id === thread.id ? thread : t)));
     setActiveThreadId(thread.id);
+    if (!isMobile) {
+      setShowCards(true);
+    } else {
+      setMobileDrawerView('thread');
+      setMobileDrawerOpen(true);
+    }
     void refreshDocList();
   };
 
-  const handleStartComment = useCallback((anchor: TextQuoteAnchor, targetTop: number) => {
-    setActiveThreadId(null);
-    setComposer({ anchor, targetTop });
-    setDrawerOpen(true);
-  }, []);
+  const scrollHighlightIntoView = useCallback((threadId: string) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const mark = stage.querySelector(`[data-comment-id="${threadId}"]`) as HTMLElement | null;
+    if (!mark) return;
+    const markRect = mark.getBoundingClientRect();
+    const stageRect = stage.getBoundingClientRect();
+    const desiredOffset = isMobile ? 96 : 140;
+    const nextScrollTop = Math.max(0, stage.scrollTop + (markRect.top - stageRect.top) - desiredOffset);
+    stage.scrollTo({ top: nextScrollTop, behavior: 'smooth' });
+  }, [isMobile]);
+
+  const handleStartComment = useCallback(
+    (anchor: TextQuoteAnchor, targetTop: number) => {
+      setActiveThreadId(null);
+      setComposer({ anchor, targetTop });
+      if (isMobile) {
+        setMobileDrawerView('composer');
+        setMobileDrawerOpen(true);
+      } else {
+        setShowCards(true);
+      }
+    },
+    [isMobile],
+  );
+
+  const handleSelectThread = useCallback(
+    (threadId: string) => {
+      setActiveThreadId(threadId);
+      if (isMobile) {
+        setMobileDrawerView('thread');
+        setMobileDrawerOpen(true);
+        scrollHighlightIntoView(threadId);
+      } else {
+        setShowCards(true);
+      }
+    },
+    [isMobile, scrollHighlightIntoView],
+  );
 
   const openThreads = useMemo(() => threads.filter((t) => t.status === 'open'), [threads]);
   const resolvedThreads = useMemo(() => threads.filter((t) => t.status === 'resolved'), [threads]);
+  const activeThread = useMemo(
+    () => openThreads.find((t) => t.id === activeThreadId) ?? null,
+    [openThreads, activeThreadId],
+  );
+
+  const closeTransientPopovers = () => {
+    setCommentsPopoverOpen(false);
+    setDocMenuOpen(false);
+    setFilesMode((m) => (m === 'popover' ? 'closed' : m));
+  };
 
   if (!authChecked) {
     return null;
@@ -206,179 +396,295 @@ export function App() {
     return <LoginScreen onLoggedIn={setUser} />;
   }
 
+  const scaledShellHeight =
+    !isMobile && sheetScale < 1 && naturalSheetHeight > 0
+      ? Math.ceil(naturalSheetHeight * sheetScale)
+      : undefined;
+
+  const minSheetNaturalHeight = !isMobile
+    ? Math.max(600, Math.round((viewport.height - 46 - 28) / sheetScale))
+    : undefined;
+
+  const deskMinHeight = !isMobile
+    ? Math.max(
+        viewport.height - 46,
+        (scaledShellHeight ?? naturalSheetHeight) + 76,
+        showCards ? commentLayerHeight : 0,
+      )
+    : undefined;
+
   return (
-    <div className="app-shell" onClick={() => setPopoverOpen(false)}>
-      {/* Minimal quiet top bar */}
-      <header className="topbar">
+    <div
+      className={`app-shell ${isMobile ? 'is-mobile' : 'is-desktop'}`}
+      onClick={closeTransientPopovers}
+    >
+      {/* Top Bar (46px, #F6F6F3) */}
+      <header className="topbar" onClick={(e) => e.stopPropagation()}>
         <div className="topbar-left">
-          <div className="brand-group">
-            <span className="brand-name">agent-docs</span>
-            <button
-              type="button"
-              className="icon-btn"
-              title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
-              onClick={() => setSidebarOpen((v) => !v)}
-            >
-              ◧
-            </button>
-          </div>
-          {activeDoc && (
-            <div className="doc-breadcrumb">
-              <span className="doc-slug">docs / {activeDoc.slug}.md</span>
-              <span className="doc-status">
-                {saveState === 'saving'
-                  ? 'Saving…'
-                  : saveState === 'conflict'
-                    ? 'Updated remotely — reload'
-                    : `Saved · ${formatRelativeTime(activeDoc.updatedAt)}`}
-              </span>
+          <button
+            ref={filesBtnRef}
+            type="button"
+            className={`topbar-btn files-btn ${filesMode !== 'closed' ? 'active' : ''}`}
+            aria-label="Files"
+            aria-expanded={filesMode !== 'closed'}
+            onClick={() => {
+              setCommentsPopoverOpen(false);
+              setDocMenuOpen(false);
+              setFilesMode((m) => (m === 'closed' ? 'popover' : 'closed'));
+            }}
+          >
+            <SidebarIcon />
+            {!isMobile && <span>Files</span>}
+          </button>
+
+          {/* On mobile, filename sits cleanly beside the Files icon button */}
+          {isMobile && activeDoc && (
+            <div className="doc-breadcrumb mobile-breadcrumb">
+              <span className="doc-filename">{activeDoc.slug}.md</span>
+              {saveState === 'conflict' && (
+                <button
+                  type="button"
+                  className="conflict-pill"
+                  onClick={() => void loadDoc(activeDoc.id)}
+                >
+                  Reload
+                </button>
+              )}
             </div>
           )}
         </div>
 
-        <div className="topbar-right" onClick={(e) => e.stopPropagation()}>
-          <div className="segmented" role="tablist" aria-label="View mode">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'rich'}
-              className={viewMode === 'rich' ? 'active' : ''}
-              onClick={() => setViewMode('rich')}
-            >
-              Rich
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'markdown'}
-              className={viewMode === 'markdown' ? 'active' : ''}
-              onClick={() => setViewMode('markdown')}
-            >
-              Markdown
-            </button>
+        {/* True viewport-centered breadcrumb on desktop (>= 640px) */}
+        {!isMobile && activeDoc && (
+          <div className="doc-breadcrumb desktop-breadcrumb" data-breadcrumb="true">
+            {activeDoc.folderPath.length > 0 && (
+              <span className="doc-folder-path">{activeDoc.folderPath.join(' / ')} /</span>
+            )}
+            <span className="doc-filename">{activeDoc.slug}.md</span>
+            {saveState === 'saving' && <span className="save-dot" title="Saving…" />}
+            {saveState === 'conflict' && (
+              <button
+                type="button"
+                className="conflict-pill"
+                onClick={() => void loadDoc(activeDoc.id)}
+              >
+                Updated remotely — reload
+              </button>
+            )}
           </div>
+        )}
+
+        <div className="topbar-right">
+          <button
+            ref={commentsBtnRef}
+            type="button"
+            className={`topbar-btn comments-menu-btn ${
+              (!isMobile && commentsPopoverOpen) || (isMobile && mobileDrawerOpen) ? 'active' : ''
+            }`}
+            aria-expanded={!isMobile ? commentsPopoverOpen : mobileDrawerOpen}
+            onClick={() => {
+              setDocMenuOpen(false);
+              setFilesMode((m) => (m === 'popover' ? 'closed' : m));
+              if (isMobile) {
+                setMobileDrawerOpen((open) => {
+                  if (!open) {
+                    setMobileDrawerView('list');
+                    return true;
+                  }
+                  return false;
+                });
+              } else {
+                setCommentsPopoverOpen((v) => !v);
+              }
+            }}
+          >
+            Comments ({openThreads.length})
+          </button>
 
           <button
             type="button"
-            className={`comments-menu-btn ${popoverOpen ? 'open' : ''}`}
+            className={`topbar-btn dots-btn ${docMenuOpen ? 'active' : ''}`}
+            aria-label="Document menu"
+            aria-haspopup="menu"
+            aria-expanded={docMenuOpen}
             onClick={() => {
-              setPopoverOpen((v) => !v);
-              setDrawerOpen((v) => !v);
+              setCommentsPopoverOpen(false);
+              setFilesMode((m) => (m === 'popover' ? 'closed' : m));
+              setDocMenuOpen((v) => !v);
             }}
           >
-            {openThreads.length} open ▾
+            <DotsIcon />
           </button>
-
-          {!authDisabled && (
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={async () => {
-                await api.logout();
-                setUser(null);
-              }}
-            >
-              Sign out
-            </button>
-          )}
-
-          {popoverOpen && (
-            <CommentsPopover
-              openThreads={openThreads}
-              resolvedThreads={resolvedThreads}
-              onSelectOpen={(id) => {
-                setActiveThreadId(id);
-                setDrawerOpen(true);
-              }}
-              onReopen={handleReopen}
-              onClose={() => setPopoverOpen(false)}
-            />
-          )}
         </div>
       </header>
 
+      {/* Transient Popovers (fixed to top bar so they never shift the sheet) */}
+      {!isMobile && commentsPopoverOpen && (
+        <CommentsPopover
+          openThreads={openThreads}
+          resolvedThreads={resolvedThreads}
+          showCards={showCards}
+          caretRight={commentsCaretRight}
+          onToggleShowCards={() => setShowCards((v) => !v)}
+          onSelectOpen={(id) => {
+            setShowCards(true);
+            setActiveThreadId(id);
+            scrollHighlightIntoView(id);
+          }}
+          onReopen={handleReopen}
+          onClose={() => setCommentsPopoverOpen(false)}
+        />
+      )}
+
+      {docMenuOpen && (
+        <DocumentMenu
+          viewMode={viewMode}
+          hasDoc={Boolean(activeDoc)}
+          authDisabled={authDisabled}
+          onSelectViewMode={setViewMode}
+          onCopyMarkdown={handleCopyMarkdown}
+          onExportMarkdown={handleExportMarkdown}
+          onDeleteDocument={() => void handleDeleteDocument()}
+          onSignOut={async () => {
+            await api.logout();
+            setUser(null);
+          }}
+          onClose={() => setDocMenuOpen(false)}
+        />
+      )}
+
       <div className="workspace-body">
-        {/* Left Sidebar */}
-        <nav className={`sidebar ${sidebarOpen ? '' : 'collapsed'}`} aria-label="Documents">
-          <div className="sidebar-header">
-            <span className="sidebar-label">DOCUMENTS</span>
-            <button type="button" className="sidebar-new-btn" onClick={() => void handleNewDoc()}>
-              + New
-            </button>
-          </div>
-          <div className="doc-list">
-            {docs.map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                className={`doc-item ${activeDoc?.id === d.id ? 'active' : ''}`}
-                onClick={() => void loadDoc(d.id)}
+        {/* Dockable / Popover File Tree (overlaid so paper sheet shifts 0px!) */}
+        {filesMode !== 'closed' && (
+          <FileTree
+            mode={isMobile ? 'popover' : filesMode}
+            isMobile={isMobile}
+            caretLeft={filesCaretLeft}
+            folders={folders}
+            docs={docs}
+            activeDocId={activeDoc?.id ?? null}
+            activeFolderId={activeDoc?.folderId ?? null}
+            onTogglePin={() => setFilesMode((m) => (m === 'docked' ? 'popover' : 'docked'))}
+            onSelectDoc={(id) => void loadDoc(id)}
+            onCreateDoc={handleNewDoc}
+            onCreateFolder={handleNewFolder}
+            onClosePopover={() => setFilesMode('closed')}
+          />
+        )}
+
+        {/* Full-Viewport Scroll Stage: Calm Desk + Centered 780px Sheet + Floating 292px Cards */}
+        <div ref={stageRef} className="scroll-stage">
+          <div className="desk-stage" style={deskMinHeight ? { minHeight: deskMinHeight } : undefined}>
+            <div
+              className="sheet-scale-shell"
+              style={scaledShellHeight !== undefined ? { height: scaledShellHeight } : undefined}
+            >
+              <main
+                ref={sheetRef}
+                className="paper-sheet"
+                data-paper-sheet="true"
+                data-sheet-scale={sheetScale.toFixed(4)}
+                style={
+                  !isMobile
+                    ? {
+                        minHeight: minSheetNaturalHeight,
+                        ...(sheetScale < 1
+                          ? {
+                              transform: `scale(${sheetScale})`,
+                              transformOrigin: 'top center',
+                            }
+                          : {}),
+                      }
+                    : undefined
+                }
               >
-                <span className="doc-item-name">{d.slug}.md</span>
-                {d.openCommentCount > 0 && <span className="doc-item-count">{d.openCommentCount}</span>}
-              </button>
-            ))}
-          </div>
-        </nav>
-
-        {/* Synchronized Document + Permanently Reserved Comment Gutter */}
-        <div className="scroll-stage">
-          <main className="doc-column-outer">
-            <div className="doc-measure" data-doc-measure="true">
-              {activeDoc ? (
-                viewMode === 'rich' ? (
-                  <RichEditor
-                    docId={activeDoc.id}
-                    content={activeDoc.content}
-                    revision={activeDoc.revision}
-                    openThreads={openThreads}
-                    activeThreadId={activeThreadId}
-                    onChangeMarkdown={handleEditMarkdown}
-                    onStartComment={handleStartComment}
-                    onSelectThread={(id) => {
-                      setActiveThreadId(id);
-                      setDrawerOpen(true);
-                    }}
-                    onAnchorTopsChange={setAnchorTops}
-                  />
-                ) : (
-                  <MarkdownEditor
-                    docId={activeDoc.id}
-                    content={activeDoc.content}
-                    revision={activeDoc.revision}
-                    openThreads={openThreads}
-                    activeThreadId={activeThreadId}
-                    onChangeMarkdown={handleEditMarkdown}
-                    onStartComment={handleStartComment}
-                    onSelectThread={(id) => {
-                      setActiveThreadId(id);
-                      setDrawerOpen(true);
-                    }}
-                    onAnchorTopsChange={setAnchorTops}
-                  />
-                )
-              ) : (
-                <div style={{ color: 'var(--text-muted)', paddingTop: 48 }}>
-                  No document selected. Click <strong>+ New</strong> to create one.
+                <div className="doc-measure" data-doc-measure="true">
+                  {activeDoc ? (
+                    viewMode === 'rich' ? (
+                      <RichEditor
+                        docId={activeDoc.id}
+                        content={activeDoc.content}
+                        revision={activeDoc.revision}
+                        sheetScale={sheetScale}
+                        openThreads={openThreads}
+                        activeThreadId={activeThreadId}
+                        onChangeMarkdown={handleEditMarkdown}
+                        onStartComment={handleStartComment}
+                        onSelectThread={handleSelectThread}
+                        onAnchorTopsChange={setAnchorTops}
+                      />
+                    ) : (
+                      <MarkdownEditor
+                        docId={activeDoc.id}
+                        content={activeDoc.content}
+                        revision={activeDoc.revision}
+                        sheetScale={sheetScale}
+                        openThreads={openThreads}
+                        activeThreadId={activeThreadId}
+                        onChangeMarkdown={handleEditMarkdown}
+                        onStartComment={handleStartComment}
+                        onSelectThread={handleSelectThread}
+                        onAnchorTopsChange={setAnchorTops}
+                      />
+                    )
+                  ) : (
+                    <div className="empty-doc-state">
+                      No document selected. Open <strong>Files</strong> and click <strong>+ New</strong> to create one.
+                    </div>
+                  )}
                 </div>
-              )}
+              </main>
             </div>
-          </main>
 
-          <CommentGutter
+            {/* Floating 292px Desktop Comment Cards (right: 18px; encroach over sheet when narrow) */}
+            {!isMobile && showCards && (
+              <CommentGutter
+                openThreads={openThreads}
+                anchorTops={anchorTops}
+                currentUser={user}
+                activeThreadId={activeThreadId}
+                composer={composer}
+                onActivateThread={setActiveThreadId}
+                onCreateThread={handleCreateThread}
+                onCancelComposer={() => setComposer(null)}
+                onReply={handleReply}
+                onResolve={handleResolve}
+                onMinHeightChange={setCommentLayerHeight}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Mobile Bottom-Half Right Slide-In Drawer (< 640px, NO dark scrim, NO grabber, NO Done) */}
+        {isMobile && (
+          <MobileCommentsDrawer
+            open={mobileDrawerOpen}
+            view={mobileDrawerView}
             openThreads={openThreads}
-            anchorTops={anchorTops}
-            currentUser={user}
-            activeThreadId={activeThreadId}
+            resolvedThreads={resolvedThreads}
+            activeThread={activeThread}
             composer={composer}
-            drawerOpen={drawerOpen}
-            onActivateThread={setActiveThreadId}
+            currentUser={user}
+            onSelectThread={(id) => {
+              setActiveThreadId(id);
+              setMobileDrawerView('thread');
+              scrollHighlightIntoView(id);
+            }}
+            onBackToList={() => {
+              setActiveThreadId(null);
+              setMobileDrawerView('list');
+            }}
             onCreateThread={handleCreateThread}
             onCancelComposer={() => setComposer(null)}
             onReply={handleReply}
             onResolve={handleResolve}
+            onReopen={handleReopen}
+            onClose={() => {
+              setMobileDrawerOpen(false);
+              setComposer(null);
+            }}
           />
-        </div>
+        )}
       </div>
     </div>
   );

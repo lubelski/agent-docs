@@ -191,4 +191,162 @@ describe('server auth, REST API, and Streamable HTTP MCP', () => {
     });
     expect(reopenRes.status).toBe(200);
   });
+
+  it('supports canonical folders CRUD, cycle rejection, safe delete reparenting, REST, and MCP folder tools', async () => {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'will', password: 'correct-horse-battery' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie')!.split(';')[0];
+
+    // 1. Create parent & child folders via REST
+    const parentRes = await fetch(`${baseUrl}/api/folders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ name: 'architecture' }),
+    });
+    expect(parentRes.status).toBe(201);
+    const { folder: parentFolder } = (await parentRes.json()) as { folder: { id: string; name: string; parentId: string | null } };
+    expect(parentFolder.parentId).toBeNull();
+
+    const childRes = await fetch(`${baseUrl}/api/folders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ name: 'drafts', parentId: parentFolder.id }),
+    });
+    expect(childRes.status).toBe(201);
+    const { folder: childFolder } = (await childRes.json()) as { folder: { id: string; parentId: string | null } };
+    expect(childFolder.parentId).toBe(parentFolder.id);
+
+    // 2. Reject cycles when reparenting parent into its own descendant
+    const cycleRes = await fetch(`${baseUrl}/api/folders/${parentFolder.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ parentId: childFolder.id }),
+    });
+    expect(cycleRes.status).toBe(400);
+
+    // 3. Create a doc inside childFolder via REST & verify folderPath
+    const docRes = await fetch(`${baseUrl}/api/docs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Deployment Plan', folderId: childFolder.id, content: '# Deployment Plan\n' }),
+    });
+    expect(docRes.status).toBe(201);
+    const { document: doc } = (await docRes.json()) as {
+      document: { id: string; folderId: string | null; folderPath: string[] };
+    };
+    expect(doc.folderId).toBe(childFolder.id);
+    expect(doc.folderPath).toEqual(['architecture', 'drafts']);
+
+    // 4. Delete childFolder -> doc reparents to parentFolder (never destroyed!)
+    const delChildRes = await fetch(`${baseUrl}/api/folders/${childFolder.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    expect(delChildRes.status).toBe(200);
+
+    const docsAfterDelete = await fetch(`${baseUrl}/api/docs`, { headers: { Cookie: cookie } });
+    expect(docsAfterDelete.status).toBe(200);
+    const listPayload = (await docsAfterDelete.json()) as {
+      documents: Array<{ id: string; folderId: string | null; folderPath: string[] }>;
+      folders: Array<{ id: string; name: string }>;
+    };
+    expect(listPayload.folders.map((f) => f.name)).toEqual(['architecture']);
+    const movedDoc = listPayload.documents.find((d) => d.id === doc.id)!;
+    expect(movedDoc.folderId).toBe(parentFolder.id);
+    expect(movedDoc.folderPath).toEqual(['architecture']);
+
+    // 5. Move doc to root via PATCH /api/docs/:id with folderId: null
+    const moveRootRes = await fetch(`${baseUrl}/api/docs/${doc.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ folderId: null }),
+    });
+    expect(moveRootRes.status).toBe(200);
+    const movedRoot = (await moveRootRes.json()) as { document: { folderId: string | null; folderPath: string[] } };
+    expect(movedRoot.document.folderId).toBeNull();
+    expect(movedRoot.document.folderPath).toEqual([]);
+
+    // 6. MCP create_folder, create_document with folder_path, and list_documents
+    const mcpFolderRpc = await mcpCall(
+      'tools/call',
+      { name: 'create_folder', arguments: { name: 'specs' } },
+      10,
+    );
+    const specsFolder = JSON.parse(mcpFolderRpc.result.content[0].text);
+    expect(specsFolder.name).toBe('specs');
+
+    const mcpDocRpc = await mcpCall(
+      'tools/call',
+      {
+        name: 'create_document',
+        arguments: {
+          title: 'Physical Sheet UX',
+          content: '# Physical Sheet UX\n\nCalm desk.\n',
+          folder_path: 'specs/round-3',
+        },
+      },
+      11,
+    );
+    const mcpDoc = JSON.parse(mcpDocRpc.result.content[0].text);
+    expect(mcpDoc.folderPath).toEqual(['specs', 'round-3']);
+
+    const mcpListRpc = await mcpCall('tools/call', { name: 'list_documents', arguments: {} }, 12);
+    const mcpList = JSON.parse(mcpListRpc.result.content[0].text);
+    expect(Array.isArray(mcpList.folders)).toBe(true);
+    expect(mcpList.folders.some((f: { name: string }) => f.name === 'round-3')).toBe(true);
+    const foundDoc = mcpList.documents.find((d: { id: string }) => d.id === mcpDoc.id);
+    expect(foundDoc.folderId).toBe(mcpDoc.folderId);
+    expect(foundDoc.folderPath).toEqual(['specs', 'round-3']);
+  });
+
+  it('safely migrates a pre-existing database lacking folders and folder_id/owner_id columns', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-docs-migrate-'));
+    const dbPath = path.join(tmpDir, 'legacy.db');
+    try {
+      const rawDb = new DatabaseSync(dbPath);
+      rawDb.exec(`
+        CREATE TABLE documents (
+          id TEXT PRIMARY KEY,
+          slug TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          content TEXT NOT NULL,
+          revision INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          updated_by TEXT NOT NULL
+        );
+        INSERT INTO documents (id, slug, title, content, revision, created_at, updated_at, updated_by)
+        VALUES ('legacy-1', 'legacy-doc', 'Legacy Doc', '# Legacy Doc\n', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'Alex');
+      `);
+      rawDb.close();
+
+      const migratedStore = new DocStore(dbPath);
+      try {
+        const docs = migratedStore.listDocuments();
+        expect(docs).toHaveLength(1);
+        expect(docs[0].folderId).toBeNull();
+        expect(docs[0].folderPath).toEqual([]);
+
+        const folder = migratedStore.ensureFolderPath('notes/daily');
+        expect(folder?.name).toBe('daily');
+        const updated = migratedStore.updateDocument('legacy-1', {
+          folderId: folder!.id,
+          author: 'Alex',
+        });
+        expect(updated.folderPath).toEqual(['notes', 'daily']);
+      } finally {
+        migratedStore.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

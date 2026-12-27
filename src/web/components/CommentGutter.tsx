@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AuthUser, CommentThread, TextQuoteAnchor } from '../../shared/types';
 import { type ComposerDraft, NewCommentCard, ThreadCard } from './ThreadCard';
 
@@ -8,17 +8,17 @@ interface Props {
   currentUser: AuthUser;
   activeThreadId: string | null;
   composer: ComposerDraft | null;
-  drawerOpen: boolean;
   onActivateThread: (id: string) => void;
   onCreateThread: (anchor: TextQuoteAnchor, body: string) => Promise<void>;
   onCancelComposer: () => void;
   onReply: (threadId: string, body: string) => Promise<void>;
   onResolve: (threadId: string) => Promise<void>;
+  onMinHeightChange?: (height: number) => void;
 }
 
-const CARD_GAP = 12;
+const CARD_GAP = 14;
 const DEFAULT_CARD_HEIGHT = 176;
-const MIN_TOP = 16;
+const MIN_TOP = 28;
 
 export function CommentGutter({
   openThreads,
@@ -26,12 +26,12 @@ export function CommentGutter({
   currentUser,
   activeThreadId,
   composer,
-  drawerOpen,
   onActivateThread,
   onCreateThread,
   onCancelComposer,
   onReply,
   onResolve,
+  onMinHeightChange,
 }: Props) {
   const [heights, setHeights] = useState<Record<string, number>>({});
 
@@ -70,19 +70,26 @@ export function CommentGutter({
       cursor = top + (heights[item.id] ?? DEFAULT_CARD_HEIGHT) + CARD_GAP;
     }
 
-    return { positions: pos, minGutterHeight: Math.max(600, cursor + 80) };
+    return {
+      positions: pos,
+      minGutterHeight: items.length > 0 ? cursor + 64 : 0,
+    };
   }, [openThreads, anchorTops, composer, heights]);
+
+  useEffect(() => {
+    onMinHeightChange?.(minGutterHeight);
+  }, [minGutterHeight, onMinHeightChange]);
+
+  if (openThreads.length === 0 && !composer) {
+    return null;
+  }
 
   return (
     <aside
-      className={`comment-gutter ${drawerOpen ? 'drawer-open' : ''}`}
-      style={{ minHeight: minGutterHeight }}
+      className="comment-layer"
+      style={{ height: minGutterHeight }}
       aria-label="Comments"
     >
-      {openThreads.length === 0 && !composer && (
-        <div className="gutter-empty-hint">Select text to comment (⌘⌥M)</div>
-      )}
-
       {composer && (
         <NewCommentCard
           draft={composer}
