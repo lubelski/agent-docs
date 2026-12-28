@@ -113,8 +113,8 @@ In the container, use `docker compose exec agent-docs node dist/server/server/cl
 - **Commands:**
   - `AUTH_DISABLED=1 npm run dev` — run backend (`:4173`) + Vite dev server (`:5173`) without login locally
   - `npm run typecheck` — check both client and server TypeScript configs
+  - `scripts/test-container.sh` — build and run a copy of the compose setup, then check restart, backup and restore (needs Docker and port 4173 free)
   - `npm test` — run Vitest unit and integration tests
   - `npm run test:ui` — run headless Playwright UI interaction tests (hover-to-handle bridge, zero-jump commenting, Rich/Markdown highlight sync)
-  - `scripts/test-container.sh` — build and run a copy of the compose setup, then check restart, backup and restore (needs Docker and port 4173 free)
   - `npm run build` — build frontend (`dist/web`) and server (`dist/server`)
   - `npm run render:screenshots` — run built server, assert `0px` layout shift on commenting, and write screenshots to `docs/renders/`
