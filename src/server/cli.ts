@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { DocStore } from './db.js';
+import { backUpDatabase, DEFAULT_BACKUP_KEEP } from './backup.js';
 import { generateRandomToken, hashPassword, hashToken } from './auth.js';
 
 const dbPath = process.env.AGENT_DOCS_DB || path.resolve(process.cwd(), 'data/agent-docs.db');
@@ -12,12 +13,26 @@ Usage:
   npm run cli -- add-user <username> <password> [displayName]
   npm run cli -- add-token <label> [agentAuthorName]
   npm run cli -- list-tokens
+  npm run cli -- backup [folder]
 `);
 }
 
 if (!cmd || cmd === '-h' || cmd === '--help') {
   usage();
   process.exit(0);
+}
+
+if (cmd === 'backup') {
+  // Handled before the store opens, so a backup never changes the database it copies.
+  const dir = args[0] || process.env.AGENT_DOCS_BACKUP_DIR?.trim() || path.resolve(process.cwd(), 'backups');
+  try {
+    const keep = Number(process.env.AGENT_DOCS_BACKUP_KEEP || DEFAULT_BACKUP_KEEP);
+    console.log(`Backed up the database to ${backUpDatabase(dbPath, dir, keep)}`);
+    process.exit(0);
+  } catch (err) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
 }
 
 const store = new DocStore(dbPath);

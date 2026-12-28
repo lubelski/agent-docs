@@ -1,12 +1,16 @@
 services:
   agent-docs:
     build: .
+    image: agent-docs:latest
     restart: unless-stopped
+    # Must own ./data and ./backups on the host.
+    user: "${AGENT_DOCS_UID:-1000}:${AGENT_DOCS_GID:-1000}"
     ports:
       # Bind to loopback only; expose across machines with `tailscale serve --bg http://127.0.0.1:4173`
       - "127.0.0.1:4173:4173"
     environment:
       - AGENT_DOCS_DB=/data/agent-docs.db
+      - AGENT_DOCS_BACKUP_DIR=/backups
       - AGENT_DOCS_USER=${AGENT_DOCS_USER:-admin}
       - AGENT_DOCS_PASS=${AGENT_DOCS_PASS:?Set AGENT_DOCS_PASS in .env}
       - AGENT_DOCS_DISPLAY_NAME=${AGENT_DOCS_DISPLAY_NAME:-Admin}
@@ -14,4 +18,25 @@ services:
       - AGENT_DOCS_AGENT_NAME=${AGENT_DOCS_AGENT_NAME:-Claude}
       - AGENT_DOCS_SECURE_COOKIE=${AGENT_DOCS_SECURE_COOKIE:-1}
     volumes:
-      - ./data:/data
+      # create_host_path: false makes a missing folder an error. Docker would create it owned by root.
+      - type: bind
+        source: ./data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./backups
+        target: /backups
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      start_interval: 1s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

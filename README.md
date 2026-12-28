@@ -10,21 +10,19 @@ A calm, self-hosted collaborative Markdown document editor built for human–age
 
 ## Quickstart (Docker + Tailscale Serve)
 
-1. Create a `.env` file next to `docker-compose.yml`:
-
-```env
-AGENT_DOCS_USER=will
-AGENT_DOCS_PASS=change-me-strong-password
-AGENT_DOCS_DISPLAY_NAME=Will
-AGENT_DOCS_TOKEN=ad_change_me_agent_bearer_token
-AGENT_DOCS_AGENT_NAME=Claude
-AGENT_DOCS_SECURE_COOKIE=1
-```
-
-2. Start the container (bound only to `127.0.0.1:4173` with SQLite persisted in `./data`):
+1. Create the settings file and the two folders the container writes to. Create the folders yourself, as the user who will own them: the container does not run as root and cannot write to a folder Docker made.
 
 ```bash
-docker compose up -d --build
+cp .env.example .env && chmod 600 .env
+mkdir -p data backups
+```
+
+Fill in `.env`. If `id -u` does not print `1000`, set `AGENT_DOCS_UID` and `AGENT_DOCS_GID` there too.
+
+2. Start the container (bound only to `127.0.0.1:4173`):
+
+```bash
+docker compose up -d --build --wait
 ```
 
 3. Expose over your tailnet with automatic HTTPS:
@@ -34,6 +32,37 @@ tailscale serve --bg http://127.0.0.1:4173
 ```
 
 *(If port 443 is already in use on that host, pass `--https=8443`.)*
+
+## Backups
+
+The app copies its database into `./backups` once a day, checks each copy, and keeps the newest 14. Each is one complete SQLite file. A copy on the same disk does not survive losing the disk, so copy the folder to another machine as well, for example with a daily `rsync`.
+
+Back up now:
+
+```bash
+docker compose exec agent-docs node dist/server/server/cli.js backup
+```
+
+Restore (the old `-wal` and `-shm` files must go too, or SQLite may apply them to the restored file):
+
+```bash
+docker compose down
+rm -f data/agent-docs.db-wal data/agent-docs.db-shm
+cp backups/agent-docs-<time>.db data/agent-docs.db
+docker compose up -d --wait
+```
+
+## Updating
+
+```bash
+docker compose exec agent-docs node dist/server/server/cli.js backup
+git pull --ff-only
+docker compose up -d --build --wait
+docker image prune -f
+docker builder prune -f
+```
+
+There is one image tag, `agent-docs:latest`, which each build moves. The two `prune` commands delete the image it left behind and the build cache; they cover the whole Docker host, not only this app. No Docker volumes are used, and container logs are capped at 30 MB.
 
 ## Connecting an Agent via MCP
 
@@ -70,6 +99,8 @@ npm run cli -- add-token <label> [agentAuthorName]
 npm run cli -- list-tokens
 ```
 
+In the container, use `docker compose exec agent-docs node dist/server/server/cli.js` in place of `npm run cli --`.
+
 ## Working in this repo
 
 - **Requirements:** Node 24+ (uses built-in `node:sqlite`, no native C++ build toolchain needed).
@@ -84,5 +115,6 @@ npm run cli -- list-tokens
   - `npm run typecheck` — check both client and server TypeScript configs
   - `npm test` — run Vitest unit and integration tests
   - `npm run test:ui` — run headless Playwright UI interaction tests (hover-to-handle bridge, zero-jump commenting, Rich/Markdown highlight sync)
+  - `scripts/test-container.sh` — build and run a copy of the compose setup, then check restart, backup and restore (needs Docker and port 4173 free)
   - `npm run build` — build frontend (`dist/web`) and server (`dist/server`)
   - `npm run render:screenshots` — run built server, assert `0px` layout shift on commenting, and write screenshots to `docs/renders/`

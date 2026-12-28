@@ -1,14 +1,70 @@
 #!/usr/bin/env bash
-# Baseline: does docker-compose.yml run as written?
+# Build and run a throwaway copy of the compose setup, then check that data survives a
+# recreate, that a backup restores, and that nothing is left in Docker volumes.
+# Needs Docker with Compose, and port 4173 free.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-uname -m; id; docker version --format '{{.Server.Version}}'; docker compose version
-printf 'AGENT_DOCS_USER=tester\nAGENT_DOCS_PASS=test-password\nAGENT_DOCS_TOKEN=ad_test_token\n' > .env
-docker compose up -d --build
-sleep 8
-docker compose ps -a
-docker compose logs --tail 30
-ls -lan data
-docker image ls
-docker volume ls
-curl -fsS http://127.0.0.1:4173/api/health
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+work="$(mktemp -d)"
+export COMPOSE_PROJECT_NAME=agent-docs-container-test
+base=http://127.0.0.1:4173
+
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then docker compose ps -a || true; docker compose logs --tail 40 || true; fi
+  docker compose down --timeout 10 >/dev/null 2>&1 || true
+  rm -rf "$work"
+  exit "$status"
+}
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+api() { curl -fsS -H 'Authorization: Bearer ad_test_token' -H 'Content-Type: application/json' "$@"; }
+cli() { docker compose exec -T agent-docs node dist/server/server/cli.js "$@"; }
+
+git -C "$repo" ls-files -z --cached --others --exclude-standard | (cd "$repo" && tar --null -T - -cf -) | tar -xf - -C "$work"
+cd "$work"
+trap cleanup EXIT
+
+cp .env.example .env
+{
+  echo "AGENT_DOCS_PASS='test-\$password'"
+  echo "AGENT_DOCS_TOKEN='ad_test_token'"
+  echo "AGENT_DOCS_UID=$(id -u)"
+  echo "AGENT_DOCS_GID=$(id -g)"
+} >> .env
+
+echo "== A missing data folder is a clear error"
+docker compose build --quiet
+if docker compose up -d 2> up-error.txt; then fail "started without ./data"; fi
+grep -q 'bind source path does not exist' up-error.txt || { cat up-error.txt; fail "unexpected error"; }
+
+echo "== Starts and becomes healthy"
+mkdir data backups
+docker compose up -d --wait --wait-timeout 60
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/docs")" = 401 ] || fail "documents readable without a login"
+curl -fsS -o /dev/null -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"test-$password"}' "$base/api/auth/login"
+curl -fsS "$base/" | grep -q '<div id="root">' || fail "web page not served"
+api -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' "$base/mcp" | grep -q read_document || fail "MCP tools missing"
+
+echo "== Data survives a recreate, and the container stops cleanly"
+api -o /dev/null -d '{"title":"Kept","slug":"kept","content":"# Kept"}' "$base/api/docs"
+docker compose stop --timeout 10
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq)")" = 0 ] || fail "did not stop cleanly"
+docker compose up -d --wait --wait-timeout 60 --force-recreate
+api -o /dev/null "$base/api/docs/kept"
+
+echo "== A backup restores"
+cli backup
+api -o /dev/null -X DELETE "$base/api/docs/kept"
+backup="$(ls backups/agent-docs-*.db | tail -1)"
+docker compose down
+rm -f data/agent-docs.db-wal data/agent-docs.db-shm
+cp "$backup" data/agent-docs.db
+docker compose up -d --wait --wait-timeout 60
+api -o /dev/null "$base/api/docs/kept"
+
+echo "== No Docker volumes"
+[ -z "$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{end}}{{end}}' "$(docker compose ps -q)")" ] || fail "a Docker volume is mounted"
+docker image ls agent-docs
+echo "All container checks passed on $(uname -m)."
