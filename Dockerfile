@@ -17,12 +17,11 @@ ENV PORT=4173
 ENV AGENT_DOCS_DB=/data/agent-docs.db
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && mkdir -p /data && chown -R node:node /app /data
+RUN npm ci --omit=dev && npm cache clean --force && mkdir -p /data /backups && chown node:node /data /backups
 
-COPY --from=builder --chown=node:node /app/dist ./dist
+COPY --from=builder /app/dist ./dist
 
 USER node
-VOLUME ["/data"]
 EXPOSE 4173
 
 CMD ["node", "dist/server/server/index.js"]

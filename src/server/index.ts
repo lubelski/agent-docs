@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { DocStore } from './db.js';
 import { type AuthConfig, bootstrapAuthFromEnv } from './auth.js';
 import { createApp } from './app.js';
+import { DEFAULT_BACKUP_KEEP, startDailyBackups } from './backup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 4173);
@@ -16,6 +17,12 @@ const authConfig: AuthConfig = {
   envAgentName: process.env.AGENT_DOCS_AGENT_NAME?.trim() || 'Claude',
   secureCookie: process.env.AGENT_DOCS_SECURE_COOKIE === '1' || process.env.AGENT_DOCS_SECURE_COOKIE === 'true',
 };
+
+// Runs before the store opens, so a backup that is due is taken before any schema change.
+const backupDir = process.env.AGENT_DOCS_BACKUP_DIR?.trim();
+const stopBackups = backupDir
+  ? startDailyBackups(dbPath, backupDir, Number(process.env.AGENT_DOCS_BACKUP_KEEP || DEFAULT_BACKUP_KEEP))
+  : () => {};
 
 const store = new DocStore(dbPath);
 store.seedWelcomeIfEmpty();
@@ -37,6 +44,7 @@ server.listen(port, host, () => {
 });
 
 const shutdown = () => {
+  stopBackups();
   hub.close();
   server.close(() => {
     store.close();
