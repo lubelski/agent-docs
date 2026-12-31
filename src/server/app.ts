@@ -6,6 +6,7 @@ import {
   type AuthConfig,
   clearSessionCookie,
   generateRandomToken,
+  hashPassword,
   hashToken,
   parseCookies,
   requireAuth,
@@ -15,6 +16,7 @@ import {
   verifyPassword,
 } from './auth.js';
 import { ConflictError, type DocStore, NotFoundError, ValidationError } from './db.js';
+import { SignInLimiter } from './signInLimit.js';
 import { LiveHub } from './ws.js';
 import { createMcpExpressHandler } from './mcp.js';
 import { renderAnnotatedMarkdown } from '../shared/anchor.js';
@@ -38,6 +40,10 @@ export function createApp({ store, authConfig, staticDir }: AppOptions) {
   });
 
   // ---- Auth endpoints ----
+  const signInLimiter = new SignInLimiter();
+  // Checked when the username is unknown, so the time taken does not reveal which usernames exist.
+  const unknownUserHash = hashPassword(generateRandomToken());
+
   app.get('/api/auth/me', (req, res) => {
     const user = resolveRequestUser(req, store, authConfig);
     res.json({
@@ -47,7 +53,7 @@ export function createApp({ store, authConfig, staticDir }: AppOptions) {
     });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     if (authConfig.authDisabled) {
       res.json({
         user: {
@@ -66,8 +72,27 @@ export function createApp({ store, authConfig, staticDir }: AppOptions) {
       return;
     }
 
+    const attempt = signInLimiter.start(username);
+    if (!attempt.allowed) {
+      const { reason, retryAfterSeconds } = attempt;
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      res.status(429).json({
+        error:
+          reason === 'busy'
+            ? 'Too many sign-ins at once. Try again in a moment.'
+            : `Too many failed sign-ins. Try again in ${retryAfterSeconds} seconds.`,
+      });
+      return;
+    }
+
     const user = store.getUserByUsername(username);
-    if (!user || !verifyPassword(password, user.passwordHash)) {
+    let passwordMatches = false;
+    try {
+      passwordMatches = await verifyPassword(password, user?.passwordHash ?? unknownUserHash);
+    } finally {
+      attempt.finish(Boolean(user) && passwordMatches);
+    }
+    if (!user || !passwordMatches) {
       res.status(401).json({ error: 'Invalid username or password' });
       return;
     }
