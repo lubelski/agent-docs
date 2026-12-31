@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import { WebSocket } from 'ws';
 import { DocStore } from '../src/server/db.js';
-import { type AuthConfig, hashPassword } from '../src/server/auth.js';
+import { type AuthConfig, hashPassword, hashToken } from '../src/server/auth.js';
 import { createApp } from '../src/server/app.js';
 import { buildPlainTextMap } from '../src/shared/markdownMap.js';
 import { createTextQuoteAnchor } from '../src/shared/anchor.js';
@@ -38,13 +38,19 @@ describe('server auth, REST API, and Streamable HTTP MCP', () => {
     await closeServer();
   });
 
-  async function mcpCall(method: string, params: Record<string, unknown>, id = 1) {
+  async function mcpCall(
+    method: string,
+    params: Record<string, unknown>,
+    id = 1,
+    headers: Record<string, string> = {},
+  ) {
     const res = await fetch(`${baseUrl}/mcp`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${bearerToken}`,
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
+        ...headers,
       },
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
     });
@@ -101,6 +107,36 @@ describe('server auth, REST API, and Streamable HTTP MCP', () => {
     const error = await new Promise<Error>((resolve) => ws.on('error', resolve));
     expect(error.message).toContain('401');
     expect((await fetch(`${baseUrl}/api/health`)).status).toBe(200);
+  });
+
+  it.each([
+    ['the environment token', bearerToken, 'Claude'],
+    ['a token from add-token', 'ad_robin', 'Robin'],
+  ])('signs everything with the name tied to %s, whatever the caller asks for', async (_label, token, name) => {
+    store.createApiToken('robin', 'Robin', hashToken('ad_robin'));
+    const headers = { Authorization: `Bearer ${token}`, 'X-Agent-Name': 'Will' };
+    const call = async (tool: string, args: Record<string, unknown>) => {
+      const rpc = await mcpCall('tools/call', { name: tool, arguments: { ...args, author: 'Will' } }, 1, headers);
+      expect(rpc.result.isError).toBeFalsy();
+      return JSON.parse(rpc.result.content[0].text);
+    };
+
+    const created = await call('create_document', { title: 'Signed', slug: 'signed', content: 'Some text.' });
+    expect(created.updatedBy).toBe(name);
+    const edited = await call('edit_document', { doc: 'signed', content: 'Some new text.' });
+    expect(edited.updatedBy).toBe(name);
+    const thread = await call('add_comment', { doc: 'signed', quote: 'new text', body: 'One' });
+    const replied = await call('reply_to_comment', { thread_id: thread.id, body: 'Two' });
+    expect(replied.messages.map((m: { author: string }) => m.author)).toEqual([name, name]);
+    const revisions = store.db.prepare('SELECT DISTINCT author FROM revisions').all();
+    expect(revisions).toEqual([{ author: name }]);
+
+    const viaRest = await fetch(`${baseUrl}/api/docs`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Rest', author: 'Will' }),
+    });
+    expect(((await viaRest.json()) as { document: { updatedBy: string } }).document.updatedBy).toBe(name);
   });
 
   it('completes a full human-comment -> agent MCP read/patch/reply -> human resolve/reopen loop', async () => {

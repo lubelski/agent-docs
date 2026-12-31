@@ -84,6 +84,8 @@ Example MCP server entry:
 }
 ```
 
+Everything an agent writes is signed with the name tied to its token: `AGENT_DOCS_AGENT_NAME` for the token in `.env`, or the author name given to `add-token`. A caller cannot choose another name. The `X-Agent-Name` header and the `author` tool argument, which older versions followed, are ignored. If several agents shared one token and told themselves apart that way, make a token for each with `add-token`.
+
 Available MCP tools:
 - `list_documents` — list documents with revision numbers and open comment counts
 - `read_document` — returns clean Markdown + `annotatedMarkdown` with open `<comment-thread>` blocks injected inline

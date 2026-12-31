@@ -68,12 +68,16 @@ export function bootstrapAuthFromEnv(store: DocStore): void {
   }
 }
 
+function agentUser(name: string): AuthUser {
+  return { username: name.toLowerCase(), displayName: name, authorType: 'agent' };
+}
+
 export function resolveRequestUser(req: Request, store: DocStore, config: AuthConfig): AuthUser | null {
   if (config.authDisabled) {
-    // Allow tests/agents to pass X-Agent-Name to test multi-author behavior in dev mode
+    // Only with sign-in turned off: X-Agent-Name picks a name, to try out several authors in development.
     const agentHeader = req.header('x-agent-name')?.trim();
     if (agentHeader) {
-      return { username: agentHeader.toLowerCase(), displayName: agentHeader, authorType: 'agent' };
+      return agentUser(agentHeader);
     }
     return {
       username: config.defaultDevUser.toLowerCase(),
@@ -82,7 +86,7 @@ export function resolveRequestUser(req: Request, store: DocStore, config: AuthCo
     };
   }
 
-  // 1. Bearer token (for agents over MCP / HTTP)
+  // 1. Bearer token (for agents over MCP / HTTP). The name comes from the token, never from the request.
   const authHeader = req.header('authorization');
   if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
     const raw = authHeader.slice(7).trim();
@@ -91,14 +95,12 @@ export function resolveRequestUser(req: Request, store: DocStore, config: AuthCo
         const a = Buffer.from(raw);
         const b = Buffer.from(config.envBearerToken);
         if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-          const agentName = req.header('x-agent-name')?.trim() || config.envAgentName;
-          return { username: agentName.toLowerCase(), displayName: agentName, authorType: 'agent' };
+          return agentUser(config.envAgentName);
         }
       }
       const tokenRow = store.findApiToken(hashToken(raw));
       if (tokenRow) {
-        const agentName = req.header('x-agent-name')?.trim() || tokenRow.authorName;
-        return { username: agentName.toLowerCase(), displayName: agentName, authorType: 'agent' };
+        return agentUser(tokenRow.authorName);
       }
     }
     return null;
