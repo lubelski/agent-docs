@@ -101,12 +101,18 @@ npm run cli -- list-tokens
 
 In the container, use `docker compose exec agent-docs node dist/server/server/cli.js` in place of `npm run cli --`.
 
+## Sign-in limit
+
+After 10 wrong passwords in a row for a username, that username gets one more try a minute, and other tries are answered with `429` and a `Retry-After` header. Signing in resets the count. People already signed in and agents using tokens are not affected. The count is kept in memory, so restarting the server clears it.
+
+The limit is per username, not per network address, because behind a proxy every caller appears to have the proxy's address. This means someone who can reach the sign-in page can slow down another person's sign-in by guessing at their username.
+
 ## Working in this repo
 
 - **Requirements:** Node 24+ (uses built-in `node:sqlite`, no native C++ build toolchain needed).
 - **Layout:**
   - `src/shared/` — types, AST Markdown plain-text projection + source map (`markdownMap.ts`), W3C text-quote anchoring & inline annotation renderer (`anchor.ts`)
-  - `src/server/` — SQLite store (`db.ts`), orthogonal scrypt + bearer auth (`auth.ts`), WebSocket live hub (`ws.ts`), Streamable HTTP MCP server (`mcp.ts`), Express API (`app.ts`)
+  - `src/server/` — SQLite store (`db.ts`), orthogonal scrypt + bearer auth (`auth.ts`), sign-in limit (`signInLimit.ts`), WebSocket live hub (`ws.ts`), Streamable HTTP MCP server (`mcp.ts`), Express API (`app.ts`)
   - `src/web/` — React + TipTap (`RichEditor.tsx`), CodeMirror 6 (`MarkdownEditor.tsx`), collision-avoided `CommentGutter.tsx` + `ThreadCard.tsx`, `CommentsPopover.tsx`
   - `tests/` — Vitest unit & integration tests
   - `scripts/render-screenshots.mjs` — headless Playwright layout-shift verification + PR screenshot generator (`docs/renders/`)
