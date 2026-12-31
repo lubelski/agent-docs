@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
+import type { FolderRecord } from '../../shared/types';
 import { CheckIcon, ChevronRightIcon, PopoverCaret } from './Icons';
 
 interface Props {
   viewMode: 'rich' | 'markdown';
   hasDoc: boolean;
   authDisabled: boolean;
+  folders: FolderRecord[];
+  activeFolderId: string | null;
   onSelectViewMode: (mode: 'rich' | 'markdown') => void;
+  onMoveDocument: (folderId: string | null) => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
   onDeleteDocument: () => void;
@@ -13,18 +17,90 @@ interface Props {
   onClose: () => void;
 }
 
+// Every folder with its full path, parents before their children
+function folderRows(folders: FolderRecord[]): Array<{ id: string; path: string }> {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const pathOf = (f: FolderRecord): string => {
+    const parent = f.parentId ? byId.get(f.parentId) : undefined;
+    return parent ? `${pathOf(parent)} / ${f.name}` : f.name;
+  };
+  return folders
+    .map((f) => ({ id: f.id, path: pathOf(f) }))
+    .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: 'base' }));
+}
+
+function CheckRow({ label, checked, onSelect }: { label: string; checked: boolean; onSelect: () => void }) {
+  return (
+    <button
+      type="button"
+      role="menuitemradio"
+      aria-checked={checked}
+      className={`macos-menu-row ${checked ? 'selected' : ''}`}
+      onClick={onSelect}
+    >
+      <span className="macos-check-slot">{checked ? <CheckIcon /> : null}</span>
+      <span className="macos-row-label" title={label}>{label}</span>
+    </button>
+  );
+}
+
+function Submenu({
+  label,
+  open,
+  onOpenChange,
+  children,
+}: {
+  label: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      className="macos-submenu-anchor"
+      onMouseEnter={() => onOpenChange(true)}
+      onMouseLeave={() => onOpenChange(false)}
+    >
+      {/* A tap sends mouseenter and then click, so a click opens and never toggles */}
+      <button
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={`macos-menu-row ${open ? 'active' : ''}`}
+        onClick={() => onOpenChange(true)}
+      >
+        <span>{label}</span>
+        <span className="macos-menu-chevron">
+          <ChevronRightIcon size={10} />
+        </span>
+      </button>
+      {open && (
+        <div className="macos-submenu-wrap">
+          <div className="macos-submenu" role="menu" aria-label={label}>
+            {children}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DocumentMenu({
   viewMode,
   hasDoc,
   authDisabled,
+  folders,
+  activeFolderId,
   onSelectViewMode,
+  onMoveDocument,
   onCopyMarkdown,
   onExportMarkdown,
   onDeleteDocument,
   onSignOut,
   onClose,
 }: Props) {
-  const [viewSubmenuOpen, setViewSubmenuOpen] = useState(false);
+  const [openSubmenu, setOpenSubmenu] = useState<'view' | 'move' | null>(null);
 
   return (
     <div
@@ -35,60 +111,19 @@ export function DocumentMenu({
     >
       <PopoverCaret style={{ right: 6 }} />
 
-      {/* View ▸ row with left-opening submenu */}
-      <div
-        className="macos-submenu-anchor"
-        onMouseEnter={() => setViewSubmenuOpen(true)}
-        onMouseLeave={() => setViewSubmenuOpen(false)}
-      >
-        <button
-          type="button"
-          role="menuitem"
-          aria-haspopup="menu"
-          aria-expanded={viewSubmenuOpen}
-          className={`macos-menu-row ${viewSubmenuOpen ? 'active' : ''}`}
-          onClick={() => setViewSubmenuOpen((v) => !v)}
-        >
-          <span>View</span>
-          <span className="macos-menu-chevron">
-            <ChevronRightIcon size={10} />
-          </span>
-        </button>
+      <Submenu label="View" open={openSubmenu === 'view'} onOpenChange={(open) => setOpenSubmenu(open ? 'view' : null)}>
+        <CheckRow label="Rich" checked={viewMode === 'rich'} onSelect={() => { onSelectViewMode('rich'); onClose(); }} />
+        <CheckRow label="Markdown" checked={viewMode === 'markdown'} onSelect={() => { onSelectViewMode('markdown'); onClose(); }} />
+      </Submenu>
 
-        {viewSubmenuOpen && (
-          <div className="macos-submenu-wrap">
-            <div className="macos-submenu" role="menu" aria-label="View mode">
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={viewMode === 'rich'}
-                className={`macos-menu-row ${viewMode === 'rich' ? 'selected' : ''}`}
-                onClick={() => {
-                  onSelectViewMode('rich');
-                  onClose();
-                }}
-              >
-                <span className="macos-check-slot">{viewMode === 'rich' ? <CheckIcon /> : null}</span>
-                <span className="macos-row-label">Rich</span>
-              </button>
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={viewMode === 'markdown'}
-                className={`macos-menu-row ${viewMode === 'markdown' ? 'selected' : ''}`}
-                onClick={() => {
-                  onSelectViewMode('markdown');
-                  onClose();
-                }}
-              >
-                <span className="macos-check-slot">{viewMode === 'markdown' ? <CheckIcon /> : null}</span>
-                <span className="macos-row-label">Markdown</span>
-                <span className="macos-shortcut">⌘M</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+      {hasDoc && folders.length > 0 && (
+        <Submenu label="Move to" open={openSubmenu === 'move'} onOpenChange={(open) => setOpenSubmenu(open ? 'move' : null)}>
+          <CheckRow label="Top level" checked={activeFolderId === null} onSelect={() => { onMoveDocument(null); onClose(); }} />
+          {folderRows(folders).map(({ id, path }) => (
+            <CheckRow key={id} label={path} checked={activeFolderId === id} onSelect={() => { onMoveDocument(id); onClose(); }} />
+          ))}
+        </Submenu>
+      )}
 
       <div className="macos-menu-divider" />
 
@@ -130,7 +165,7 @@ export function DocumentMenu({
           onClose();
         }}
       >
-        Delete document
+        Delete document…
       </button>
 
       {!authDisabled && (

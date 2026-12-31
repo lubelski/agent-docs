@@ -115,13 +115,10 @@ export function App() {
     }
   }, [commentsPopoverOpen, viewport.width, threads.length]);
 
-  // Global keyboard shortcuts: Cmd+M / Ctrl+M toggles Rich <-> Markdown; Escape closes popovers
+  // Escape closes popovers
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'm') {
-        e.preventDefault();
-        setViewMode((m) => (m === 'rich' ? 'markdown' : 'rich'));
-      } else if (e.key === 'Escape') {
+      if (e.key === 'Escape') {
         setDocMenuOpen(false);
         setCommentsPopoverOpen(false);
         setFilesMode((m) => (m === 'popover' ? 'closed' : m));
@@ -266,6 +263,12 @@ export function App() {
     await refreshDocList();
   };
 
+  const handleMoveDocument = async (folderId: string | null) => {
+    if (!activeDoc) return;
+    await api.updateDoc(activeDoc.id, { folderId });
+    await refreshDocList();
+  };
+
   const handleCopyMarkdown = () => {
     if (!activeDoc) return;
     void navigator.clipboard?.writeText(activeDoc.content);
@@ -287,6 +290,9 @@ export function App() {
   const handleDeleteDocument = async () => {
     if (!activeDoc) return;
     const targetId = activeDoc.id;
+    if (!window.confirm(`Delete “${activeDoc.title}” and its comments? This cannot be undone.`)) return;
+    // A save still waiting would fail once the document is gone
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     await api.deleteDoc(targetId);
     const remaining = await refreshDocList();
     if (remaining.length > 0) {
@@ -382,6 +388,11 @@ export function App() {
     [openThreads, activeThreadId],
   );
 
+  // The list is refreshed on every move, by anyone, so it knows the folder before activeDoc does
+  const activeSummary = docs.find((d) => d.id === activeDoc?.id);
+  const activeFolderId = (activeSummary ?? activeDoc)?.folderId ?? null;
+  const activeFolderPath = (activeSummary ?? activeDoc)?.folderPath ?? [];
+
   const closeTransientPopovers = () => {
     setCommentsPopoverOpen(false);
     setDocMenuOpen(false);
@@ -457,8 +468,8 @@ export function App() {
         {/* True viewport-centered breadcrumb on desktop (>= 640px) */}
         {!isMobile && activeDoc && (
           <div className="doc-breadcrumb desktop-breadcrumb" data-breadcrumb="true">
-            {activeDoc.folderPath.length > 0 && (
-              <span className="doc-folder-path">{activeDoc.folderPath.join(' / ')} /</span>
+            {activeFolderPath.length > 0 && (
+              <span className="doc-folder-path">{activeFolderPath.join(' / ')} /</span>
             )}
             <span className="doc-filename">{activeDoc.slug}.md</span>
             {saveState === 'saving' && <span className="save-dot" title="Saving…" />}
@@ -541,7 +552,10 @@ export function App() {
           viewMode={viewMode}
           hasDoc={Boolean(activeDoc)}
           authDisabled={authDisabled}
+          folders={folders}
+          activeFolderId={activeFolderId}
           onSelectViewMode={setViewMode}
+          onMoveDocument={(folderId) => void handleMoveDocument(folderId)}
           onCopyMarkdown={handleCopyMarkdown}
           onExportMarkdown={handleExportMarkdown}
           onDeleteDocument={() => void handleDeleteDocument()}
@@ -563,7 +577,7 @@ export function App() {
             folders={folders}
             docs={docs}
             activeDocId={activeDoc?.id ?? null}
-            activeFolderId={activeDoc?.folderId ?? null}
+            activeFolderId={activeFolderId}
             onTogglePin={() => setFilesMode((m) => (m === 'docked' ? 'popover' : 'docked'))}
             onSelectDoc={(id) => void loadDoc(id)}
             onCreateDoc={handleNewDoc}

@@ -40,6 +40,12 @@ tailscale serve --bg http://127.0.0.1:4173
 | Agent API | Scoped Bearer token | Streamable HTTP MCP & REST |
 `;
 
+async function setViewMode(page, name) {
+  await page.locator('.dots-btn').click();
+  await page.locator('.macos-menu-row:has-text("View")').hover();
+  await page.locator(`.macos-submenu button:has-text("${name}")`).click();
+}
+
 async function main() {
   const store = new DocStore(':memory:');
   store.upsertUser('alex', 'Alex', hashPassword('demo-pass-123'));
@@ -222,6 +228,9 @@ async function main() {
     await page.waitForSelector('.macos-submenu');
     await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(outDir, '02-laptop-macos-menu-1160.png') });
+    await page.locator('.macos-menu-row:has-text("Move to")').hover();
+    await page.waitForSelector('.macos-submenu:has-text("Top level")');
+    await page.screenshot({ path: path.join(outDir, '02b-laptop-move-to-menu-1160.png') });
 
     // Also capture File Tree Popover at 1160px
     await page.locator('.files-btn').click();
@@ -248,11 +257,11 @@ async function main() {
     // 5. Markdown Mode on physical sheet (1160px)
     await page.setViewportSize({ width: 1160, height: 820 });
     await page.waitForTimeout(200);
-    await page.keyboard.press('Control+m');
+    await setViewMode(page, 'Markdown');
     await page.waitForSelector('.cm-editor');
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(outDir, '06-markdown-mode-1160.png') });
-    await page.keyboard.press('Control+m');
+    await setViewMode(page, 'Rich');
     await page.waitForSelector('.tiptap-prose');
 
     // 6. Buried ⋮⋮ Block Menu on Table (1160px)

@@ -629,6 +629,13 @@ export class DocStore {
       throw new NotFoundError(`Folder not found: ${nextFolderId}`);
     }
 
+    // Moving a document changes where it is filed, not what it says, so the revision stays.
+    // Otherwise a move would make a save in progress elsewhere fail as a conflict.
+    if (input.folderId !== undefined && !input.patches?.length && input.content === undefined && input.title === undefined) {
+      this.db.prepare('UPDATE documents SET folder_id = ? WHERE id = ?').run(nextFolderId, existing.id);
+      return this.getDocument(existing.id)!;
+    }
+
     let nextContent = existing.content;
     if (input.patches && input.patches.length > 0) {
       for (const patch of input.patches) {

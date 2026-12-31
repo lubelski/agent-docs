@@ -162,6 +162,31 @@ export function createMcpServer(store: DocStore, hub: LiveHub, author: string): 
   );
 
   server.tool(
+    'move_document',
+    'Move a document into a folder, creating the folder if needed. Its text, revision and comments do not change.',
+    {
+      doc: z.string().describe('Document ID or slug'),
+      folder_path: z
+        .string()
+        .describe('Slash-separated folder path (e.g. "architecture/drafts"), or "" for the top level'),
+    },
+    async ({ doc, folder_path }) => {
+      try {
+        if (!store.getDocument(doc)) throw new Error(`Document not found: ${doc}`);
+        const folderId = store.ensureFolderPath(folder_path)?.id ?? null;
+        const moved = store.updateDocument(doc, { folderId, author });
+        hub.broadcast({ type: 'doc_list_updated' });
+        const { id, slug, title, folderPath, revision } = moved;
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ id, slug, title, folderId, folderPath, revision }, null, 2) }],
+        };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
     'add_comment',
     'Start a new inline comment thread anchored to a quote in the document.',
     {
