@@ -745,7 +745,9 @@ select {
 }
 
 .macos-submenu {
-  width: 166px;
+  width: 190px;
+  max-height: 60vh;
+  overflow-y: auto;
   background: var(--surface-page);
   border: 1px solid var(--border-popover);
   border-radius: 7px;
@@ -769,12 +771,10 @@ select {
 
 .macos-row-label {
   flex: 1;
-}
-
-.macos-shortcut {
-  margin-left: auto;
-  font-size: 11.5px;
-  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---- Full-Viewport Scroll Stage + Calm Desk + Physical Paper Sheet ---- */

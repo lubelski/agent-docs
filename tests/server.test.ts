@@ -315,6 +315,8 @@ describe('server auth, REST API, and Streamable HTTP MCP', () => {
     const movedRoot = (await moveRootRes.json()) as { document: { folderId: string | null; folderPath: string[] } };
     expect(movedRoot.document.folderId).toBeNull();
     expect(movedRoot.document.folderPath).toEqual([]);
+    // A move is not an edit: a save holding the old revision must still go through
+    expect((movedRoot.document as unknown as { revision: number }).revision).toBe(1);
 
     // 6. MCP create_folder, create_document with folder_path, and list_documents
     const mcpFolderRpc = await mcpCall(
@@ -347,6 +349,24 @@ describe('server auth, REST API, and Streamable HTTP MCP', () => {
     const foundDoc = mcpList.documents.find((d: { id: string }) => d.id === mcpDoc.id);
     expect(foundDoc.folderId).toBe(mcpDoc.folderId);
     expect(foundDoc.folderPath).toEqual(['specs', 'round-3']);
+
+    // 7. MCP move_document files into a new folder, and "" moves to the top level
+    const move = async (docRef: string, folderPath: string, id: number) => {
+      const rpc = await mcpCall(
+        'tools/call',
+        { name: 'move_document', arguments: { doc: docRef, folder_path: folderPath } },
+        id,
+      );
+      return rpc.result as { isError?: boolean; content: Array<{ text: string }> };
+    };
+    const filed = JSON.parse((await move(mcpDoc.id, 'archive/2026', 13)).content[0].text);
+    expect(filed.folderPath).toEqual(['archive', '2026']);
+    expect(filed.revision).toBe(mcpDoc.revision);
+    const top = JSON.parse((await move(mcpDoc.id, '', 14)).content[0].text);
+    expect(top.folderPath).toEqual([]);
+    const foldersBefore = store.listFolders().length;
+    expect((await move('no-such-doc', 'stray', 15)).isError).toBe(true);
+    expect(store.listFolders().length).toBe(foldersBefore);
   });
 
   it('safely migrates a pre-existing database lacking folders and folder_id/owner_id columns', async () => {

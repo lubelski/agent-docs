@@ -3,8 +3,8 @@
 A calm, self-hosted collaborative Markdown document editor built for human–agent writing and inline commenting loops.
 
 - **Reading first, commenting second, editing third:** Physical `780px` paper sheet on a calm desk (`624px` document measure, `2px` radius, `28px` top gap) that scales proportionally on narrow desktops (`640–828px`) instead of reflowing text, shifts `0px` across all panel and comment toggles, keeps fixed-width `292px` comment cards floating on the right, and switches below `640px` to a mobile flow with a bottom-half right slide-in comments drawer.
-- **Dockable file tree & macOS-style menu:** Collapsible folder tree (`244px`) backed by a single-canonical-parent `folders` SQLite schema, toggling via a pin icon between docked sidebar and triangle-pointed popover with a `+ New | ▾` split button (`New document`, `New folder`). Document actions (`View ▸ Rich / Markdown`, `Copy Markdown`, `Export .md`, `Delete document`, `Sign out`) live inside a compact `⋯` menu.
-- **Rich & Raw Markdown modes:** Switch cleanly (`⋯ → View ▸` or `⌘M`) between a TipTap WYSIWYG view (with buried `⋮⋮` block controls) and a syntax-highlighted monospaced Markdown editor (CodeMirror 6) while keeping pure yellow comments highlighted in place via an AST source map.
+- **Dockable file tree & macOS-style menu:** Collapsible folder tree (`244px`) backed by a single-canonical-parent `folders` SQLite schema, toggling via a pin icon between docked sidebar and triangle-pointed popover with a `+ New | ▾` split button (`New document`, `New folder`). Document actions (`View ▸ Rich / Markdown`, `Move to ▸`, `Copy Markdown`, `Export .md`, `Delete document`, `Sign out`) live inside a compact `⋯` menu.
+- **Rich & Raw Markdown modes:** Switch cleanly (`⋯ → View ▸`) between a TipTap WYSIWYG view (with buried `⋮⋮` block controls) and a syntax-highlighted monospaced Markdown editor (CodeMirror 6) while keeping pure yellow comments highlighted in place via an AST source map.
 - **Clean Markdown source of truth:** Documents, revision snapshots, and sidecar W3C text-quote anchors (`exact`, `prefix`, `suffix`, `hintOffset`) live in one SQLite database (WAL mode). Raw `.md` content stays free of proprietary HTML spans.
 - **Built-in Streamable HTTP MCP server (`/mcp`):** Agents read documents with open comment threads injected inline right at their anchored text, apply targeted search/replace patches, reply to threads, and resolve/reopen comments.
 - **Orthogonal auth & Tailscale-friendly deployment:** Single Docker container bound to `127.0.0.1:4173`. App auth (scrypt username/password cookies for humans, scoped bearer tokens for agents) is completely independent of your network transport (`tailscale serve`, reverse proxy, or localhost).
@@ -92,6 +92,7 @@ Available MCP tools:
 - `create_folder` — create a folder (optionally nested inside `parent_id`)
 - `read_document` — returns clean Markdown + `annotatedMarkdown` with open `<comment-thread>` blocks injected inline
 - `create_document` — create a new Markdown document (optionally inside a `folder_id` or `folder_path`)
+- `move_document` — move a document into a folder by path, creating the folder if needed
 - `edit_document` — apply targeted `{ old_string, new_string }` patches (with optional `expected_revision` check) or full content replacement
 - `add_comment`, `reply_to_comment`, `resolve_comment`, `reopen_comment`
 

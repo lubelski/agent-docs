@@ -178,8 +178,10 @@ async function run() {
     await page.waitForSelector('.cm-editor');
     assert.equal(await page.locator('.cm-comment-highlight').count() >= 1, true, 'Expected AST-mapped highlight in Markdown mode');
 
-    // Switch back to Rich via Cmd+M / Ctrl+M
-    await page.keyboard.press('Control+m');
+    // Switch back to Rich
+    await page.locator('.dots-btn').click();
+    await page.locator('.macos-menu-row:has-text("View")').hover();
+    await page.locator('.macos-submenu button:has-text("Rich")').click();
     await page.waitForSelector('.tiptap-prose');
 
     // Reply, Resolve, and Reopen via Comments popover
@@ -244,6 +246,41 @@ async function run() {
     await page.locator('.mobile-close-btn').click();
     await page.waitForFunction(() => !document.querySelector('.mobile-drawer.open'));
     console.log('✓ Mobile bottom-half right slide-in drawer PASSED');
+
+    // ---- Test 6: On a touch screen, one tap opens View and a second picks a mode ----
+    const phone = await browser.newContext({ viewport: { width: 390, height: 820 }, hasTouch: true, isMobile: true });
+    const phonePage = await phone.newPage();
+    await phonePage.goto(baseUrl, { waitUntil: 'networkidle' });
+    await phonePage.locator('.dots-btn').tap();
+    await phonePage.locator('.macos-menu-row:has-text("View")').tap();
+    const submenuBox = await phonePage.locator('.macos-submenu').boundingBox();
+    assert.ok(submenuBox && submenuBox.x >= 0, `Submenu runs off the left edge: x=${submenuBox?.x}`);
+    await phonePage.locator('.macos-submenu button:has-text("Markdown")').tap();
+    await phonePage.waitForSelector('.cm-editor');
+    await phone.close();
+    console.log('✓ Document menu by touch PASSED');
+
+    // ---- Test 7: Move a document to another folder, and delete one only after a yes ----
+    await page.setViewportSize({ width: 1160, height: 820 });
+    await page.locator('.dots-btn').click();
+    await page.locator('.macos-menu-row:has-text("Move to")').hover();
+    await page.locator('.macos-submenu button:has-text("specs")').click();
+    await page.waitForFunction(() =>
+      document.querySelector('[data-breadcrumb="true"]')?.textContent?.startsWith('specs /'),
+    );
+
+    const clickDelete = async (answer) => {
+      page.once('dialog', (dialog) => (answer ? dialog.accept() : dialog.dismiss()));
+      await page.locator('.dots-btn').click();
+      await page.locator('.macos-menu-row:has-text("Delete document")').click();
+    };
+    await clickDelete(false);
+    await page.waitForTimeout(200);
+    assert.equal(store.listDocuments().length, 1, 'Document deleted although the answer was no');
+    await clickDelete(true);
+    await page.waitForSelector('.empty-doc-state');
+    assert.equal(store.listDocuments().length, 0);
+    console.log('✓ Move to folder and confirmed delete PASSED');
   } finally {
     await browser.close();
     hub.close();
