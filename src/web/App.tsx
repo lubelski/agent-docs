@@ -9,6 +9,7 @@ import type {
   TextQuoteAnchor,
 } from '../shared/types';
 import { api } from './api';
+import { DocumentSaver } from './documentSaver';
 import { LoginScreen } from './components/LoginScreen';
 import { RichEditor } from './components/RichEditor';
 import { MarkdownEditor } from './components/MarkdownEditor';
@@ -60,7 +61,9 @@ export function App() {
   const [commentsCaretRight, setCommentsCaretRight] = useState<number>(72);
   const [filesCaretLeft, setFilesCaretLeft] = useState<number>(24);
 
-  const saveTimerRef = useRef<number | null>(null);
+  const saverRef = useRef<DocumentSaver<DocumentRecord & { savedThreads: CommentThread[] }> | null>(null);
+  const loadCountRef = useRef(0);
+  const latestRevisionRef = useRef(new Map<string, number>());
   const activeDocRef = useRef<DocumentRecord | null>(null);
   activeDocRef.current = activeDoc;
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -139,14 +142,35 @@ export function App() {
       .finally(() => setAuthChecked(true));
   }, []);
 
-  const loadDoc = useCallback(async (idOrSlug: string) => {
-    const { document, threads: loadedThreads } = await api.getDoc(idOrSlug);
-    setActiveDoc(document);
+  const loadDoc = useCallback(async (id: string) => {
+    const load = ++loadCountRef.current;
+    // Send what is waiting for this document first, so that what comes back includes it
+    await saverRef.current?.flush(id);
+    const { document, threads: loadedThreads } = await api.getDoc(id);
+    // Another document was opened while this one was on its way
+    if (load !== loadCountRef.current) return;
+    // Text the server refused, or does not have yet, is still here, so show it
+    const unsaved = saverRef.current?.unsaved(id);
+    setActiveDoc(unsaved ? { ...document, ...unsaved } : document);
     setThreads(loadedThreads);
-    setSaveState('saved');
+    setSaveState(!unsaved ? 'saved' : unsaved.revision < document.revision ? 'conflict' : 'saving');
     setComposer(null);
     setActiveThreadId(null);
     setMobileDrawerOpen(false);
+  }, []);
+
+  const handleReloadDoc = (id: string) => {
+    saverRef.current?.discard(id);
+    void loadDoc(id);
+  };
+
+  // Bring in a change made elsewhere, unless there is text here it would replace
+  const pullRemoteChange = useCallback(async (docId: string) => {
+    const { document, threads: nextThreads } = await api.getDoc(docId);
+    const current = activeDocRef.current;
+    if (current?.id !== docId || saverRef.current?.isBusy(docId) || document.revision <= current.revision) return;
+    setActiveDoc(document);
+    setThreads(nextThreads);
   }, []);
 
   const refreshDocList = useCallback(async () => {
@@ -182,16 +206,19 @@ export function App() {
           if (event.type === 'doc_list_updated') {
             void refreshDocList();
           } else if (event.type === 'doc_updated') {
-            if (activeDocRef.current?.id === event.docId && event.revision > activeDocRef.current.revision) {
-              void api.getDoc(event.docId).then(({ document, threads: nextThreads }) => {
-                setActiveDoc(document);
-                setThreads(nextThreads);
-              });
+            latestRevisionRef.current.set(event.docId, event.revision);
+            const current = activeDocRef.current;
+            if (
+              current?.id === event.docId &&
+              event.revision > current.revision &&
+              !saverRef.current?.isBusy(event.docId)
+            ) {
+              void pullRemoteChange(event.docId);
             }
           } else if (event.type === 'threads_updated') {
             if (activeDocRef.current?.id === event.docId) {
               void api.getDoc(event.docId).then(({ threads: nextThreads }) => {
-                setThreads(nextThreads);
+                if (activeDocRef.current?.id === event.docId) setThreads(nextThreads);
               });
             }
           }
@@ -212,41 +239,41 @@ export function App() {
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [user, refreshDocList]);
+  }, [user, refreshDocList, pullRemoteChange]);
 
   // 4. Debounced human edits with optimistic revision check
-  const handleEditMarkdown = useCallback(
-    (nextMarkdown: string) => {
-      const current = activeDocRef.current;
-      if (!current || nextMarkdown === current.content) return;
-
-      setActiveDoc((prev) => (prev ? { ...prev, content: nextMarkdown } : prev));
-      setSaveState('saving');
-
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      const targetId = current.id;
-      const expectedRev = current.revision;
-
-      saveTimerRef.current = window.setTimeout(async () => {
-        try {
-          const { document, threads: updatedThreads } = await api.updateDoc(targetId, {
-            content: nextMarkdown,
-            expectedRevision: expectedRev,
-          });
-          setActiveDoc(document);
-          setThreads(updatedThreads);
-          setSaveState('saved');
-          void refreshDocList();
-        } catch (err) {
-          const status = (err as Error & { status?: number }).status;
-          if (status === 409) {
-            setSaveState('conflict');
-          }
-        }
-      }, 650);
+  saverRef.current ??= new DocumentSaver({
+    delayMs: 650,
+    save: async (docId, content, expectedRevision) => {
+      const { document, threads: savedThreads } = await api.updateDoc(docId, { content, expectedRevision });
+      return { ...document, savedThreads };
     },
-    [refreshDocList],
-  );
+    onSaved: (docId, { savedThreads, ...document }, hasNewerText) => {
+      if (activeDocRef.current?.id === docId) {
+        // The text on screen is this text or newer, so it stays
+        setActiveDoc((prev) => (prev?.id === docId ? { ...document, content: prev.content } : prev));
+        setThreads(savedThreads);
+        if (!hasNewerText) {
+          setSaveState('saved');
+          if ((latestRevisionRef.current.get(docId) ?? 0) > document.revision) void pullRemoteChange(docId);
+        }
+      }
+      void refreshDocList();
+    },
+    onError: (docId, err) => {
+      if (activeDocRef.current?.id === docId && (err as { status?: number }).status === 409) {
+        setSaveState('conflict');
+      }
+    },
+  });
+
+  const handleEditMarkdown = useCallback((nextMarkdown: string) => {
+    const current = activeDocRef.current;
+    if (!current || nextMarkdown === current.content) return;
+    setActiveDoc((prev) => (prev?.id === current.id ? { ...prev, content: nextMarkdown } : prev));
+    setSaveState('saving');
+    saverRef.current?.edit(current.id, nextMarkdown, current.revision);
+  }, []);
 
   const handleNewDoc = async (folderId: string | null) => {
     const { document } = await api.createDoc({
@@ -292,7 +319,7 @@ export function App() {
     const targetId = activeDoc.id;
     if (!window.confirm(`Delete “${activeDoc.title}” and its comments? This cannot be undone.`)) return;
     // A save still waiting would fail once the document is gone
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saverRef.current?.discard(targetId);
     await api.deleteDoc(targetId);
     const remaining = await refreshDocList();
     if (remaining.length > 0) {
@@ -456,7 +483,7 @@ export function App() {
                 <button
                   type="button"
                   className="conflict-pill"
-                  onClick={() => void loadDoc(activeDoc.id)}
+                  onClick={() => handleReloadDoc(activeDoc.id)}
                 >
                   Reload
                 </button>
@@ -477,7 +504,7 @@ export function App() {
               <button
                 type="button"
                 className="conflict-pill"
-                onClick={() => void loadDoc(activeDoc.id)}
+                onClick={() => handleReloadDoc(activeDoc.id)}
               >
                 Updated remotely — reload
               </button>
