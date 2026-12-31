@@ -7,6 +7,15 @@ import type {
   TextQuoteAnchor,
 } from '../shared/types';
 
+// A browser lets a request outlive its page only while all such requests together stay under
+// 64 KB. Half of that leaves room for two documents.
+const KEEPALIVE_MAX_BYTES = 30_000;
+const SAVE_TIMEOUT_MS = 15_000;
+
+export function saveOutlivesPage(content: string): boolean {
+  return new TextEncoder().encode(JSON.stringify(content)).length <= KEEPALIVE_MAX_BYTES;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'include',
@@ -69,6 +78,8 @@ export const api = {
     request<{ document: DocumentRecord; threads: CommentThread[] }>(`/api/docs/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
+      keepalive: input.content !== undefined && saveOutlivesPage(input.content),
+      signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
     }),
 
   deleteDoc: (id: string) =>

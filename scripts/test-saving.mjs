@@ -13,8 +13,8 @@ async function launchBrowser() {
   }
 }
 
-async function until(check, message) {
-  for (let i = 0; i < 60; i++) {
+async function until(check, message, tries = 60) {
+  for (let i = 0; i < tries; i++) {
     if (check()) return;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -33,9 +33,12 @@ const browser = await launchBrowser();
 let failures = 0;
 
 async function scenario(name, run) {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return;
   const first = store.createDocument({ title: 'First', content: '# First\n\nAlpha', author: 'Alex' });
   const second = store.createDocument({ title: 'Second', content: '# Second\n\nBeta', author: 'Alex' });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 820 } });
+  // Its own context, so that closing the page behaves like closing a tab
+  const context = await browser.newContext({ viewport: { width: 1440, height: 820 } });
+  const page = await context.newPage();
   page.setDefaultTimeout(4000);
   // Holds the reply to each save, after the server has handled it
   let replyDelay = 0;
@@ -71,8 +74,8 @@ async function scenario(name, run) {
     failures++;
     console.error(`✗ ${name} FAILED: ${err.message}`);
   } finally {
-    await page.unrouteAll({ behavior: 'ignoreErrors' });
-    await page.close();
+    await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+    await context.close();
     for (const doc of [first, second]) store.deleteDocument(doc.id);
   }
 }
@@ -133,6 +136,50 @@ try {
   await scenario("Someone else's change still appears on its own", async (t) => {
     await t.page.request.patch(`${baseUrl}/api/docs/${t.first.id}`, { data: { content: '# First\n\nTheirs' } });
     await t.page.locator('.tiptap-prose p:has-text("Theirs")').waitFor();
+  });
+
+  await scenario('Text typed just before the page closes is saved, without a question', async (t) => {
+    let asked = false;
+    t.page.on('dialog', (dialog) => { asked = true; void dialog.accept(); });
+    await t.page.unrouteAll();
+    await t.typeAtEnd(' last words');
+    await t.page.close({ runBeforeUnload: true });
+    await until(() => /Alpha last words/.test(t.stored(t.first)), `Stored: ${t.stored(t.first)}`);
+    assert.equal(asked, false, 'It asked although the text could be sent');
+  });
+
+  await scenario('An unreachable server shows a message, and the text is sent when it is back', async (t) => {
+    await t.page.route('**/api/docs/*', (route) => route.abort());
+    await t.typeAtEnd(' offline');
+    await t.page.locator('.conflict-pill:has-text("Not saved")').waitFor();
+    if (process.env.RENDER_DIR) await t.page.screenshot({ path: `${process.env.RENDER_DIR}/not-saved.png` });
+    await t.page.keyboard.type(' still');
+    await t.page.waitForTimeout(900);
+    assert.equal(await t.page.locator('.conflict-pill').count(), 1, 'The message went away while typing');
+    const [dialog] = await Promise.all([
+      t.page.waitForEvent('dialog'),
+      t.page.close({ runBeforeUnload: true }),
+    ]);
+    assert.equal(dialog.type(), 'beforeunload');
+    await dialog.dismiss();
+    await t.page.unrouteAll();
+    await until(() => /Alpha offline still/.test(t.stored(t.first)), 'Not sent by itself', 140);
+    await t.page.locator('.conflict-pill').waitFor({ state: 'detached' });
+  });
+
+  await scenario('A save whose reply was lost does not become a conflict', async (t) => {
+    let lost = 0;
+    await t.page.route('**/api/docs/*', async (route) => {
+      if (route.request().method() !== 'PATCH' || lost++) return route.fallback();
+      await route.fetch();
+      await route.abort();
+    });
+    await t.typeAtEnd(' one');
+    await t.page.locator('.conflict-pill:has-text("Not saved")').waitFor();
+    assert.match(t.stored(t.first), /Alpha one/);
+    await t.page.keyboard.type(' two');
+    await until(() => /Alpha one two/.test(t.stored(t.first)), `Stored: ${t.stored(t.first)}`);
+    await t.page.locator('.conflict-pill').waitFor({ state: 'detached' });
   });
 } finally {
   await browser.close();

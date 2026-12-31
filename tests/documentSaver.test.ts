@@ -22,6 +22,9 @@ describe('DocumentSaver', () => {
     errors = [];
     saver = new DocumentSaver<SavedDocument>({
       delayMs: 650,
+      retryMs: 5000,
+      shouldRetry: (error) => (error as Error).message === 'offline',
+      outlivesPage: (content) => content.length < 100,
       save: (docId, content, expectedRevision) =>
         new Promise((resolve, reject) => {
           calls.push({
@@ -93,6 +96,42 @@ describe('DocumentSaver', () => {
     saver.edit('a', 'mine too', 2);
     await pass(650);
     expect(calls[1]).toMatchObject({ content: 'mine too', expectedRevision: 1 });
+  });
+
+  it('sends text again by itself after a failure worth retrying, and only then', async () => {
+    saver.edit('a', 'one', 1);
+    await pass(650);
+    calls[0].fail(new Error('offline'));
+    await pass(4999);
+    expect(saver.hasFailed('a')).toBe(true);
+    expect(calls).toHaveLength(1);
+    await pass(1);
+    expect(calls[1]).toMatchObject({ content: 'one', expectedRevision: 1 });
+    calls[1].fail(new Error('conflict'));
+    await pass(20_000);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('knows when closing the page would lose text', async () => {
+    expect(saver.wouldLoseText()).toBe(false);
+    saver.edit('a', 'short', 1);
+    void saver.flushAll();
+    expect(calls).toHaveLength(1);
+    expect(saver.wouldLoseText()).toBe(false);
+    saver.edit('a', 'typed during the save', 1);
+    void saver.flushAll();
+    expect(saver.wouldLoseText()).toBe(true);
+    calls[0].succeed();
+    await pass(0);
+    expect(saver.wouldLoseText()).toBe(false);
+    calls[1].fail(new Error('conflict'));
+    await pass(0);
+    void saver.flushAll();
+    expect(saver.wouldLoseText()).toBe(true);
+    saver.discard('a');
+    saver.edit('b', 'x'.repeat(100), 1);
+    void saver.flushAll();
+    expect(saver.wouldLoseText()).toBe(true);
   });
 
   it('forgets discarded text and stays quiet about its save', async () => {
