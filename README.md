@@ -95,11 +95,16 @@ Available MCP tools:
 
 ```bash
 npm run cli -- add-user <username> <password> [displayName]
-npm run cli -- add-token <label> [agentAuthorName]
+npm run cli -- add-token <label> [agentAuthorName] [--expires-in-days <days>]
 npm run cli -- list-tokens
+npm run cli -- revoke-token <id>
 ```
 
 In the container, use `docker compose exec agent-docs node dist/server/server/cli.js` in place of `npm run cli --`.
+
+A token works until it expires or is revoked; without `--expires-in-days` it never expires. Both take effect at once, with no restart. An expiry cannot be changed later: make a new token and revoke the old one. Tokens made before expiry existed keep working and never expire.
+
+The token in `AGENT_DOCS_TOKEN` is separate. It is not in `list-tokens` and never expires. To revoke it, put a new value in `.env` and run `docker compose up -d`.
 
 ## Sign-in limit
 

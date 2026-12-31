@@ -26,6 +26,8 @@ export interface ApiTokenRow {
   authorName: string;
   tokenHash: string;
   createdAt: string;
+  /** Null means it never expires. */
+  expiresAt: string | null;
 }
 
 export interface PatchOp {
@@ -187,9 +189,16 @@ export class DocStore {
         name TEXT NOT NULL,
         author_name TEXT NOT NULL,
         token_hash TEXT NOT NULL UNIQUE,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        expires_at TEXT
       );
     `);
+
+    // Databases made before tokens could expire. Their tokens keep working and never expire.
+    const tokenColumns = this.db.prepare('PRAGMA table_info(api_tokens)').all() as Array<{ name: string }>;
+    if (!tokenColumns.some((c) => c.name === 'expires_at')) {
+      this.db.exec('ALTER TABLE api_tokens ADD COLUMN expires_at TEXT');
+    }
   }
 
   seedWelcomeIfEmpty(): void {
@@ -710,18 +719,30 @@ export class DocStore {
     this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
   }
 
-  createApiToken(name: string, authorName: string, tokenHash: string): ApiTokenRow {
+  createApiToken(name: string, authorName: string, tokenHash: string, expiresAt: string | null = null): ApiTokenRow {
     const id = crypto.randomUUID();
     const ts = nowIso();
     this.db
-      .prepare('INSERT INTO api_tokens (id, name, author_name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(id, name, authorName, tokenHash, ts);
-    return { id, name, authorName, tokenHash, createdAt: ts };
+      .prepare(
+        'INSERT INTO api_tokens (id, name, author_name, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run(id, name, authorName, tokenHash, ts, expiresAt);
+    return { id, name, authorName, tokenHash, createdAt: ts, expiresAt };
   }
 
+  /** Finds a token that is still valid. */
   findApiToken(tokenHash: string): ApiTokenRow | null {
-    const r = this.db.prepare('SELECT * FROM api_tokens WHERE token_hash = ?').get(tokenHash) as
-      | { id: string; name: string; author_name: string; token_hash: string; created_at: string }
+    const r = this.db
+      .prepare('SELECT * FROM api_tokens WHERE token_hash = ? AND (expires_at IS NULL OR expires_at > ?)')
+      .get(tokenHash, nowIso()) as
+      | {
+          id: string;
+          name: string;
+          author_name: string;
+          token_hash: string;
+          created_at: string;
+          expires_at: string | null;
+        }
       | undefined;
     if (!r) return null;
     return {
@@ -730,13 +751,32 @@ export class DocStore {
       authorName: r.author_name,
       tokenHash: r.token_hash,
       createdAt: r.created_at,
+      expiresAt: r.expires_at,
     };
   }
 
+  /** Lists every token that has not been revoked, expired ones included. */
   listApiTokens(): Array<Omit<ApiTokenRow, 'tokenHash'>> {
     const rows = this.db
-      .prepare('SELECT id, name, author_name, created_at FROM api_tokens ORDER BY created_at DESC')
-      .all() as Array<{ id: string; name: string; author_name: string; created_at: string }>;
-    return rows.map((r) => ({ id: r.id, name: r.name, authorName: r.author_name, createdAt: r.created_at }));
+      .prepare('SELECT id, name, author_name, created_at, expires_at FROM api_tokens ORDER BY created_at DESC')
+      .all() as Array<{
+        id: string;
+        name: string;
+        author_name: string;
+        created_at: string;
+        expires_at: string | null;
+      }>;
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      authorName: r.author_name,
+      createdAt: r.created_at,
+      expiresAt: r.expires_at,
+    }));
+  }
+
+  /** Returns false when there is no such token. */
+  revokeApiToken(id: string): boolean {
+    return this.db.prepare('DELETE FROM api_tokens WHERE id = ?').run(id).changes > 0;
   }
 }
