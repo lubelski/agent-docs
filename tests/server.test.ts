@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
+import { WebSocket } from 'ws';
 import { DocStore } from '../src/server/db.js';
 import { type AuthConfig, hashPassword } from '../src/server/auth.js';
 import { createApp } from '../src/server/app.js';
@@ -90,6 +91,16 @@ describe('server auth, REST API, and Streamable HTTP MCP', () => {
       headers: { Authorization: `Bearer ${bearerToken}` },
     });
     expect(agentDocs.status).toBe(200);
+  });
+
+  it('treats a malformed cookie as signed out, on the API and on the live connection', async () => {
+    const headers = { Cookie: 'agent_docs_session=%' };
+    expect((await fetch(`${baseUrl}/api/docs`, { headers })).status).toBe(401);
+
+    const ws = new WebSocket(`${baseUrl.replace('http', 'ws')}/ws`, { headers });
+    const error = await new Promise<Error>((resolve) => ws.on('error', resolve));
+    expect(error.message).toContain('401');
+    expect((await fetch(`${baseUrl}/api/health`)).status).toBe(200);
   });
 
   it('completes a full human-comment -> agent MCP read/patch/reply -> human resolve/reopen loop', async () => {
