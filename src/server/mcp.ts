@@ -7,7 +7,8 @@ import type { LiveHub } from './ws.js';
 import { buildPlainTextMap } from '../shared/markdownMap.js';
 import { createTextQuoteAnchor, renderAnnotatedMarkdown } from '../shared/anchor.js';
 
-export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: string): McpServer {
+/** Everything written through this server is signed with `author`, which the caller cannot change. */
+export function createMcpServer(store: DocStore, hub: LiveHub, author: string): McpServer {
   const server = new McpServer({
     name: 'agent-docs',
     version: '0.1.0',
@@ -72,14 +73,13 @@ export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: st
       title: z.string().describe('Document title'),
       content: z.string().describe('Initial Markdown content'),
       slug: z.string().optional().describe('Optional URL slug'),
-      author: z.string().optional().describe('Optional author name'),
     },
-    async ({ title, content, slug, author }) => {
+    async ({ title, content, slug }) => {
       const created = store.createDocument({
         title,
         content,
         slug,
-        author: author?.trim() || defaultAuthor,
+        author,
       });
       hub.broadcast({ type: 'doc_list_updated' });
       return { content: [{ type: 'text', text: JSON.stringify(created, null, 2) }] };
@@ -102,15 +102,14 @@ export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: st
         .describe('Targeted search/replace patches'),
       content: z.string().optional().describe('Full replacement Markdown content (use only if rewriting most of the doc)'),
       expected_revision: z.number().int().optional().describe('Optional optimistic concurrency revision check'),
-      author: z.string().optional().describe('Optional author name'),
     },
-    async ({ doc, patches, content, expected_revision, author }) => {
+    async ({ doc, patches, content, expected_revision }) => {
       try {
         const updated = store.updateDocument(doc, {
           patches,
           content,
           expectedRevision: expected_revision,
-          author: author?.trim() || defaultAuthor,
+          author,
         });
         hub.broadcast({ type: 'doc_updated', docId: updated.id, revision: updated.revision, updatedBy: updated.updatedBy });
         hub.broadcast({ type: 'threads_updated', docId: updated.id });
@@ -129,9 +128,8 @@ export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: st
       doc: z.string().describe('Document ID or slug'),
       quote: z.string().describe('Exact text snippet from the rendered document to anchor onto'),
       body: z.string().describe('Comment message'),
-      author: z.string().optional().describe('Optional author name'),
     },
-    async ({ doc, quote, body, author }) => {
+    async ({ doc, quote, body }) => {
       const record = store.getDocument(doc);
       if (!record) return { content: [{ type: 'text', text: `Document not found: ${doc}` }], isError: true };
       const { plainText } = buildPlainTextMap(record.content);
@@ -143,7 +141,7 @@ export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: st
       const thread = store.createThread(record.id, {
         anchor,
         body,
-        author: author?.trim() || defaultAuthor,
+        author,
         authorType: 'agent',
       });
       hub.broadcast({ type: 'threads_updated', docId: record.id });
@@ -158,12 +156,11 @@ export function createMcpServer(store: DocStore, hub: LiveHub, defaultAuthor: st
     {
       thread_id: z.string().describe('Thread ID (e.g. c_abc123)'),
       body: z.string().describe('Reply message'),
-      author: z.string().optional().describe('Optional author name'),
     },
-    async ({ thread_id, body, author }) => {
+    async ({ thread_id, body }) => {
       try {
         const updated = store.addMessage(thread_id, {
-          author: author?.trim() || defaultAuthor,
+          author,
           authorType: 'agent',
           body,
         });
