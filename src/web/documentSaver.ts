@@ -12,14 +12,21 @@ interface Entry {
   sending: string | null;
   timer: ReturnType<typeof setTimeout> | null;
   saving: Promise<void> | null;
+  /** The last save did not go through. */
+  failed: boolean;
 }
 
 export interface DocumentSaverOptions<T extends SavedDocument> {
   delayMs: number;
+  retryMs: number;
   save: (docId: string, content: string, expectedRevision: number) => Promise<T>;
   /** `hasNewerText` is true when more was typed while this save was on its way. */
   onSaved: (docId: string, saved: T, hasNewerText: boolean) => void;
   onError: (docId: string, error: unknown) => void;
+  /** Whether to send the same text again after `retryMs`. */
+  shouldRetry: (error: unknown) => boolean;
+  /** Whether a save of this text finishes even if the page closes. */
+  outlivesPage: (content: string) => boolean;
 }
 
 /**
@@ -35,7 +42,7 @@ export class DocumentSaver<T extends SavedDocument> {
   edit(docId: string, content: string, revision: number): void {
     let entry = this.entries.get(docId);
     if (!entry) {
-      entry = { revision, draft: null, sending: null, timer: null, saving: null };
+      entry = { revision, draft: null, sending: null, timer: null, saving: null, failed: false };
       this.entries.set(docId, entry);
     }
     // While text is unsaved, it still builds on the revision it started from
@@ -55,6 +62,21 @@ export class DocumentSaver<T extends SavedDocument> {
     if (entry.draft === null || this.entries.get(docId) !== entry) return;
     entry.saving = this.saveDraft(docId, entry, entry.draft);
     await entry.saving;
+  }
+
+  flushAll(): Promise<void[]> {
+    return Promise.all([...this.entries.keys()].map((docId) => this.flush(docId)));
+  }
+
+  /** Whether closing the page now would lose text, after `flushAll` has sent what it can. */
+  wouldLoseText(): boolean {
+    return [...this.entries.values()].some(
+      (e) => e.draft !== null || (e.sending !== null && (e.failed || !this.options.outlivesPage(e.sending))),
+    );
+  }
+
+  hasFailed(docId: string): boolean {
+    return this.entries.get(docId)?.failed ?? false;
   }
 
   /** The newest text the server has not confirmed, with the revision it builds on. */
@@ -85,11 +107,17 @@ export class DocumentSaver<T extends SavedDocument> {
       entry.saving = null;
       entry.sending = null;
       entry.draft ??= content;
-      if (this.entries.get(docId) === entry) this.options.onError(docId, error);
+      entry.failed = true;
+      if (this.entries.get(docId) !== entry) return;
+      if (!entry.timer && this.options.shouldRetry(error)) {
+        entry.timer = setTimeout(() => void this.flush(docId), this.options.retryMs);
+      }
+      this.options.onError(docId, error);
       return;
     }
     entry.saving = null;
     entry.sending = null;
+    entry.failed = false;
     entry.revision = saved.revision;
     if (this.entries.get(docId) === entry) this.options.onSaved(docId, saved, entry.draft !== null);
   }

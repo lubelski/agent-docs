@@ -8,8 +8,9 @@ import type {
   ServerEvent,
   TextQuoteAnchor,
 } from '../shared/types';
-import { api } from './api';
+import { api, saveOutlivesPage } from './api';
 import { DocumentSaver } from './documentSaver';
+import { createContentSaver, errorStatus, isTemporaryFailure } from './saveContent';
 import { LoginScreen } from './components/LoginScreen';
 import { RichEditor } from './components/RichEditor';
 import { MarkdownEditor } from './components/MarkdownEditor';
@@ -54,7 +55,7 @@ export function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [composer, setComposer] = useState<ComposerDraft | null>(null);
   const [anchorTops, setAnchorTops] = useState<Record<string, number>>({});
-  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'conflict'>('saved');
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'failed' | 'conflict'>('saved');
 
   const [naturalSheetHeight, setNaturalSheetHeight] = useState<number>(0);
   const [commentLayerHeight, setCommentLayerHeight] = useState<number>(0);
@@ -153,7 +154,9 @@ export function App() {
     const unsaved = saverRef.current?.unsaved(id);
     setActiveDoc(unsaved ? { ...document, ...unsaved } : document);
     setThreads(loadedThreads);
-    setSaveState(!unsaved ? 'saved' : unsaved.revision < document.revision ? 'conflict' : 'saving');
+    if (!unsaved) setSaveState('saved');
+    else if (unsaved.revision < document.revision) setSaveState('conflict');
+    else setSaveState(saverRef.current?.hasFailed(id) ? 'failed' : 'saving');
     setComposer(null);
     setActiveThreadId(null);
     setMobileDrawerOpen(false);
@@ -242,10 +245,15 @@ export function App() {
   }, [user, refreshDocList, pullRemoteChange]);
 
   // 4. Debounced human edits with optimistic revision check
+  const saveContentRef = useRef<ReturnType<typeof createContentSaver<Awaited<ReturnType<typeof api.getDoc>>>> | null>(null);
+  saveContentRef.current ??= createContentSaver(api);
   saverRef.current ??= new DocumentSaver({
     delayMs: 650,
+    retryMs: 5000,
+    shouldRetry: isTemporaryFailure,
+    outlivesPage: saveOutlivesPage,
     save: async (docId, content, expectedRevision) => {
-      const { document, threads: savedThreads } = await api.updateDoc(docId, { content, expectedRevision });
+      const { document, threads: savedThreads } = await saveContentRef.current!(docId, content, expectedRevision);
       return { ...document, savedThreads };
     },
     onSaved: (docId, { savedThreads, ...document }, hasNewerText) => {
@@ -253,17 +261,15 @@ export function App() {
         // The text on screen is this text or newer, so it stays
         setActiveDoc((prev) => (prev?.id === docId ? { ...document, content: prev.content } : prev));
         setThreads(savedThreads);
+        setSaveState(hasNewerText ? 'saving' : 'saved');
         if (!hasNewerText) {
-          setSaveState('saved');
           if ((latestRevisionRef.current.get(docId) ?? 0) > document.revision) void pullRemoteChange(docId);
         }
       }
       void refreshDocList();
     },
     onError: (docId, err) => {
-      if (activeDocRef.current?.id === docId && (err as { status?: number }).status === 409) {
-        setSaveState('conflict');
-      }
+      if (activeDocRef.current?.id === docId) setSaveState(errorStatus(err) === 409 ? 'conflict' : 'failed');
     },
   });
 
@@ -271,8 +277,32 @@ export function App() {
     const current = activeDocRef.current;
     if (!current || nextMarkdown === current.content) return;
     setActiveDoc((prev) => (prev?.id === current.id ? { ...prev, content: nextMarkdown } : prev));
-    setSaveState('saving');
+    // A warning stays until a save goes through
+    setSaveState((state) => (state === 'saved' ? 'saving' : state));
     saverRef.current?.edit(current.id, nextMarkdown, current.revision);
+  }, []);
+
+  // 5. Send waiting text when the page is left or the network returns
+  useEffect(() => {
+    const saver = saverRef.current!;
+    const sendNow = () => void saver.flushAll();
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') sendNow();
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      sendNow();
+      if (saver.wouldLoseText()) e.preventDefault();
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', sendNow);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('online', sendNow);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', sendNow);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('online', sendNow);
+    };
   }, []);
 
   const handleNewDoc = async (folderId: string | null) => {
@@ -479,6 +509,15 @@ export function App() {
           {isMobile && activeDoc && (
             <div className="doc-breadcrumb mobile-breadcrumb">
               <span className="doc-filename">{activeDoc.slug}.md</span>
+              {saveState === 'failed' && (
+                <button
+                  type="button"
+                  className="conflict-pill"
+                  onClick={() => void saverRef.current?.flush(activeDoc.id)}
+                >
+                  Not saved — retry
+                </button>
+              )}
               {saveState === 'conflict' && (
                 <button
                   type="button"
@@ -500,6 +539,15 @@ export function App() {
             )}
             <span className="doc-filename">{activeDoc.slug}.md</span>
             {saveState === 'saving' && <span className="save-dot" title="Saving…" />}
+            {saveState === 'failed' && (
+              <button
+                type="button"
+                className="conflict-pill"
+                onClick={() => void saverRef.current?.flush(activeDoc.id)}
+              >
+                Not saved — retry
+              </button>
+            )}
             {saveState === 'conflict' && (
               <button
                 type="button"
@@ -587,6 +635,7 @@ export function App() {
           onExportMarkdown={handleExportMarkdown}
           onDeleteDocument={() => void handleDeleteDocument()}
           onSignOut={async () => {
+            await saverRef.current?.flushAll();
             await api.logout();
             setUser(null);
           }}
