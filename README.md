@@ -131,6 +131,6 @@ The limit is per username, not per network address, because behind a proxy every
   - `npm run typecheck` — check both client and server TypeScript configs
   - `scripts/test-container.sh` — build and run a copy of the compose setup, then check restart, backup and restore (needs Docker and port 4173 free)
   - `npm test` — run Vitest unit and integration tests
-  - `npm run test:ui` — run headless Playwright UI interaction tests (`0px` sheet invariance across file tree & comment toggles, `720px` proportional scaling, hover-to-handle bridge, macOS menu & Markdown highlight sync, mobile bottom-half drawer)
+  - `npm run test:ui` — run headless Playwright UI interaction tests (`0px` sheet invariance across file tree & comment toggles, `720px` proportional scaling, hover-to-handle bridge, macOS menu & Markdown highlight sync, mobile bottom-half drawer; slow and refused saves)
   - `npm run build` — build frontend (`dist/web`) and server (`dist/server`)
   - `npm run render:screenshots` — run built server, assert `0px` layout shift on commenting, and write wide/laptop/scaled/mobile screenshots to `docs/renders/`

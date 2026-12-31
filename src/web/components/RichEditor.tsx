@@ -142,6 +142,7 @@ export function RichEditor({
   const wrapRef = useRef<HTMLDivElement>(null);
   const lastExternalKey = useRef(`${docId}:${revision}`);
   const isApplyingExternal = useRef(false);
+  const lastTyped = useRef<string | null>(null);
   const highlightStateRef = useRef<HighlightState>({ threads: openThreads, activeThreadId });
   highlightStateRef.current = { threads: openThreads, activeThreadId };
 
@@ -178,6 +179,7 @@ export function RichEditor({
     onUpdate({ editor: ed }) {
       if (isApplyingExternal.current) return;
       const md = prosemirrorToMarkdown(ed.state.doc);
+      lastTyped.current = md;
       onChangeMarkdown(md);
     },
   });
@@ -188,6 +190,10 @@ export function RichEditor({
     const key = `${docId}:${revision}`;
     if (key === lastExternalKey.current) return;
     lastExternalKey.current = key;
+    // A save of what is already here changes only the revision. Setting the text again
+    // would move the cursor and drop a space just typed at the end of a line.
+    if (content === lastTyped.current) return;
+    lastTyped.current = null;
     isApplyingExternal.current = true;
     editor.commands.setContent(markdownToHtml(content), false);
     isApplyingExternal.current = false;

@@ -1,0 +1,96 @@
+export interface SavedDocument {
+  id: string;
+  revision: number;
+}
+
+interface Entry {
+  /** The revision the text was written on top of. */
+  revision: number;
+  /** Text the server does not have yet. */
+  draft: string | null;
+  /** Text on its way to the server. */
+  sending: string | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  saving: Promise<void> | null;
+}
+
+export interface DocumentSaverOptions<T extends SavedDocument> {
+  delayMs: number;
+  save: (docId: string, content: string, expectedRevision: number) => Promise<T>;
+  /** `hasNewerText` is true when more was typed while this save was on its way. */
+  onSaved: (docId: string, saved: T, hasNewerText: boolean) => void;
+  onError: (docId: string, error: unknown) => void;
+}
+
+/**
+ * Saves edits a moment after typing stops, separately for each document, so that a save
+ * belongs to the document it was typed in whichever one is open when it finishes.
+ * A document has one save on its way at a time: the next needs the revision it returns.
+ */
+export class DocumentSaver<T extends SavedDocument> {
+  private entries = new Map<string, Entry>();
+
+  constructor(private readonly options: DocumentSaverOptions<T>) {}
+
+  edit(docId: string, content: string, revision: number): void {
+    let entry = this.entries.get(docId);
+    if (!entry) {
+      entry = { revision, draft: null, sending: null, timer: null, saving: null };
+      this.entries.set(docId, entry);
+    }
+    // While text is unsaved, it still builds on the revision it started from
+    if (entry.draft === null && !entry.saving) entry.revision = Math.max(entry.revision, revision);
+    entry.draft = content;
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => void this.flush(docId), this.options.delayMs);
+  }
+
+  /** Saves what is waiting now. Failures go to `onError`, and the text is kept. */
+  async flush(docId: string): Promise<void> {
+    const entry = this.entries.get(docId);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = null;
+    while (entry.saving) await entry.saving;
+    if (entry.draft === null || this.entries.get(docId) !== entry) return;
+    entry.saving = this.saveDraft(docId, entry, entry.draft);
+    await entry.saving;
+  }
+
+  /** The newest text the server has not confirmed, with the revision it builds on. */
+  unsaved(docId: string): { content: string; revision: number } | null {
+    const entry = this.entries.get(docId);
+    const content = entry?.draft ?? entry?.sending ?? null;
+    return entry && content !== null ? { content, revision: entry.revision } : null;
+  }
+
+  isBusy(docId: string): boolean {
+    return this.unsaved(docId) !== null;
+  }
+
+  /** Forgets unsaved text. A save already on its way still reaches the server. */
+  discard(docId: string): void {
+    const entry = this.entries.get(docId);
+    if (entry?.timer) clearTimeout(entry.timer);
+    this.entries.delete(docId);
+  }
+
+  private async saveDraft(docId: string, entry: Entry, content: string): Promise<void> {
+    entry.draft = null;
+    entry.sending = content;
+    let saved: T;
+    try {
+      saved = await this.options.save(docId, content, entry.revision);
+    } catch (error) {
+      entry.saving = null;
+      entry.sending = null;
+      entry.draft ??= content;
+      if (this.entries.get(docId) === entry) this.options.onError(docId, error);
+      return;
+    }
+    entry.saving = null;
+    entry.sending = null;
+    entry.revision = saved.revision;
+    if (this.entries.get(docId) === entry) this.options.onSaved(docId, saved, entry.draft !== null);
+  }
+}
