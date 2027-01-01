@@ -10,6 +10,7 @@ import type {
 } from '../shared/types';
 import { api, saveOutlivesPage } from './api';
 import { DocumentSaver } from './documentSaver';
+import { DraftStore, revisionToBuildOn } from './draftStore';
 import { createContentSaver, errorStatus, isTemporaryFailure } from './saveContent';
 import { LoginScreen } from './components/LoginScreen';
 import { RichEditor } from './components/RichEditor';
@@ -63,6 +64,13 @@ export function App() {
   const [filesCaretLeft, setFilesCaretLeft] = useState<number>(24);
 
   const saverRef = useRef<DocumentSaver<DocumentRecord & { savedThreads: CommentThread[] }> | null>(null);
+  const usernameRef = useRef('');
+  if (user) usernameRef.current = user.username;
+  const draftsRef = useRef<DraftStore | null>(null);
+  draftsRef.current ??= new DraftStore({
+    unsaved: (docId) => saverRef.current?.unsaved(docId) ?? null,
+    username: () => usernameRef.current,
+  });
   const loadCountRef = useRef(0);
   const latestRevisionRef = useRef(new Map<string, number>());
   const activeDocRef = useRef<DocumentRecord | null>(null);
@@ -150,9 +158,21 @@ export function App() {
     const { document, threads: loadedThreads } = await api.getDoc(id);
     // Another document was opened while this one was on its way
     if (load !== loadCountRef.current) return;
+    if (!saverRef.current?.isBusy(id)) {
+      const draft = (await draftsRef.current!.leftBehind()).find((d) => d.docId === id);
+      if (draft) {
+        const revision = await revisionToBuildOn(draft, document, async (n) => (await api.getRevision(id, n)).content);
+        // Text typed here in the meantime is newer. The draft then waits for the next time.
+        if (!saverRef.current?.isBusy(id)) {
+          if (revision !== null) saverRef.current?.restore(id, draft.content, revision);
+          draftsRef.current!.remove(draft);
+        }
+      }
+      if (load !== loadCountRef.current) return;
+    }
     // Text the server refused, or does not have yet, is still here, so show it
     const unsaved = saverRef.current?.unsaved(id);
-    setActiveDoc(unsaved ? { ...document, ...unsaved } : document);
+    setActiveDoc(unsaved ? { ...document, content: unsaved.content, revision: unsaved.revision } : document);
     setThreads(loadedThreads);
     if (!unsaved) setSaveState('saved');
     else if (unsaved.revision < document.revision) setSaveState('conflict');
@@ -186,9 +206,12 @@ export function App() {
   // 2. Load documents once authenticated
   useEffect(() => {
     if (!user) return;
-    void refreshDocList().then((list) => {
-      if (list.length > 0 && !activeDocRef.current) {
-        void loadDoc(list[0].id);
+    void refreshDocList().then(async (list) => {
+      // Text left unsaved by a crash comes first: it is what was being written
+      const waiting = (await draftsRef.current!.leftBehind()).find((draft) => list.some((d) => d.id === draft.docId));
+      // Unless a document was picked while this was loading
+      if (list.length > 0 && !activeDocRef.current && loadCountRef.current === 0) {
+        void loadDoc(waiting?.docId ?? list[0].id);
       }
     });
   }, [user, refreshDocList, loadDoc]);
@@ -251,6 +274,7 @@ export function App() {
     delayMs: 650,
     retryMs: 5000,
     shouldRetry: isTemporaryFailure,
+    onUnsavedChange: (docId) => draftsRef.current!.noteChange(docId),
     outlivesPage: saveOutlivesPage,
     save: async (docId, content, expectedRevision) => {
       const { document, threads: savedThreads } = await saveContentRef.current!(docId, content, expectedRevision);
@@ -285,7 +309,10 @@ export function App() {
   // 5. Send waiting text when the page is left or the network returns
   useEffect(() => {
     const saver = saverRef.current!;
-    const sendNow = () => void saver.flushAll();
+    const sendNow = () => {
+      void saver.flushAll();
+      void draftsRef.current!.writeNow();
+    };
     const onHidden = () => {
       if (document.visibilityState === 'hidden') sendNow();
     };

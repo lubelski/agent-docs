@@ -603,6 +603,14 @@ export class DocStore {
     };
   }
 
+  /** The text of a document as of one revision, or null if there is no such revision. */
+  getRevisionContent(docId: string, revision: number): string | null {
+    const row = this.db
+      .prepare('SELECT content FROM revisions WHERE doc_id = ? AND revision = ?')
+      .get(docId, revision) as { content: string } | undefined;
+    return row?.content ?? null;
+  }
+
   updateDocument(
     idOrSlug: string,
     input: {

@@ -99,6 +99,17 @@ describe('server auth, REST API, and Streamable HTTP MCP', () => {
     expect(agentDocs.status).toBe(200);
   });
 
+  it('serves the text of an old revision, to signed-in callers only', async () => {
+    const doc = store.createDocument({ title: 'Old', content: 'first', author: 'Will' });
+    store.updateDocument(doc.id, { content: 'second', author: 'Will' });
+    const url = `${baseUrl}/api/docs/${doc.id}/revisions`;
+    const headers = { Authorization: `Bearer ${bearerToken}` };
+    expect((await fetch(`${url}/1`)).status).toBe(401);
+    expect(await (await fetch(`${url}/1`, { headers })).json()).toEqual({ revision: 1, content: 'first' });
+    expect((await fetch(`${url}/9`, { headers })).status).toBe(404);
+    expect((await fetch(`${url}/x`, { headers })).status).toBe(404);
+  });
+
   it('treats a malformed cookie as signed out, on the API and on the live connection', async () => {
     const headers = { Cookie: 'agent_docs_session=%' };
     expect((await fetch(`${baseUrl}/api/docs`, { headers })).status).toBe(401);
