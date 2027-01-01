@@ -64,7 +64,11 @@ api -o /dev/null "$base/api/docs/kept"
 
 echo "== A backup restores"
 cli backup
-api -o /dev/null -X DELETE "$base/api/docs/kept"
+# Only a signed-in person can delete a document. The cookie is passed by hand because it may be marked Secure.
+cookie="$(curl -fsS -o /dev/null -D - -H 'Content-Type: application/json' \
+  -d '{"username":"alex","password":"new $pass \"word\" #1"}' "$base/api/auth/login" \
+  | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p')"
+curl -fsS -o /dev/null -X DELETE -H "Cookie: $cookie" "$base/api/docs/kept"
 backup="$(ls backups/agent-docs-*.db | tail -1)"
 docker compose down
 rm -f data/agent-docs.db-wal data/agent-docs.db-shm

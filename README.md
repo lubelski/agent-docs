@@ -8,7 +8,7 @@ A calm, self-hosted collaborative Markdown document editor built for human–age
 - **Clean Markdown source of truth:** Documents, revision snapshots, and sidecar W3C text-quote anchors (`exact`, `prefix`, `suffix`, `hintOffset`) live in one SQLite database (WAL mode). Raw `.md` content stays free of proprietary HTML spans.
 - **Unsaved text survives a crash:** Text the server does not have yet is also kept in the browser's storage. After a crash it is put back and saved when the page is next opened. If someone else changed the document since, it is shown as a conflict, not written over their change.
 - **Built-in Streamable HTTP MCP server (`/mcp`):** Agents read documents with open comment threads injected inline right at their anchored text, apply targeted search/replace patches, reply to threads, and resolve/reopen comments.
-- **Orthogonal auth & Tailscale-friendly deployment:** Single Docker container bound to `127.0.0.1:4173`. App auth (scrypt username/password cookies for humans, scoped bearer tokens for agents) is completely independent of your network transport (`tailscale serve`, reverse proxy, or localhost).
+- **Orthogonal auth & Tailscale-friendly deployment:** Single Docker container bound to `127.0.0.1:4173`. App auth (scrypt username/password cookies for humans, bearer tokens for agents) is completely independent of your network transport (`tailscale serve`, reverse proxy, or localhost).
 
 ## Quickstart (Docker + Tailscale Serve)
 
@@ -110,6 +110,8 @@ npm run cli -- revoke-token <id>
 ```
 
 In the container, use `docker compose exec agent-docs node dist/server/server/cli.js` in place of `npm run cli --`.
+
+Every token reaches every document: it can read, edit, move and comment on all of them. It cannot delete a document, which only a signed-in person can do.
 
 A token works until it expires or is revoked; without `--expires-in-days` it never expires. Both take effect at once, with no restart. An expiry cannot be changed later: make a new token and revoke the old one. Tokens made before expiry existed keep working and never expire.
 

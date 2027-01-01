@@ -67,6 +67,33 @@ describe('server auth, REST API, and Streamable HTTP MCP', () => {
     return JSON.parse(text);
   }
 
+  it('lets a signed-in person delete a document, but not a token', async () => {
+    store.createApiToken('laptop', 'Robin', hashToken('ad_robin'));
+    const doc = store.createDocument({ title: 'Plan', content: 'First', author: 'Will' });
+    const url = `${baseUrl}/api/docs/${doc.id}`;
+
+    const login = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'will', password: 'correct-horse-battery' }),
+    });
+    const cookie = login.headers.get('set-cookie')!.split(';')[0];
+
+    // The token from the settings, one made with add-token, and a token sent along with a person's cookie.
+    for (const headers of [
+      { Authorization: `Bearer ${bearerToken}` },
+      { Authorization: 'Bearer ad_robin' },
+      { Authorization: 'Bearer ad_robin', Cookie: cookie },
+    ]) {
+      expect((await fetch(url, { method: 'DELETE', headers })).status).toBe(403);
+    }
+    expect(store.getDocument(doc.id)?.content).toBe('First');
+    expect(store.getRevisionContent(doc.id, 1)).toBe('First');
+
+    expect((await fetch(url, { method: 'DELETE', headers: { Cookie: cookie } })).status).toBe(200);
+    expect(store.getDocument(doc.id)).toBeNull();
+  });
+
   it('enforces orthogonal U/P cookie auth for humans and bearer auth for agents', async () => {
     const unauth = await fetch(`${baseUrl}/api/docs`);
     expect(unauth.status).toBe(401);
