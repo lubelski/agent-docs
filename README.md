@@ -18,13 +18,15 @@ cp .env.example .env && chmod 600 .env
 mkdir -p data backups
 ```
 
-Fill in `.env`. If `id -u` does not print `1000`, set `AGENT_DOCS_UID` and `AGENT_DOCS_GID` there too.
+Put an agents' token in `.env`, and set the login in the next step. If `id -u` does not print `1000`, set `AGENT_DOCS_UID` and `AGENT_DOCS_GID` there too.
 
-2. Start the container (bound only to `127.0.0.1:4173`):
+2. Set the login. This also builds the image the first time, and starts the container (bound only to `127.0.0.1:4173`):
 
 ```bash
-docker compose up -d --build --wait
+scripts/set-login.sh
 ```
+
+Run it again at any time to change the password. A new username adds a login and leaves the old one working.
 
 3. Expose over your tailnet with automatic HTTPS:
 
@@ -57,13 +59,13 @@ docker compose up -d --wait
 
 ```bash
 docker compose exec agent-docs node dist/server/server/cli.js backup
+old="$(docker image inspect -f '{{.Id}}' agent-docs:latest)"
 git pull --ff-only
 docker compose up -d --build --wait
-docker image prune -f
-docker builder prune -f
+[ "$old" = "$(docker image inspect -f '{{.Id}}' agent-docs:latest)" ] || docker image rm "$old"
 ```
 
-There is one image tag, `agent-docs:latest`, which each build moves. The two `prune` commands delete the image it left behind and the build cache; they cover the whole Docker host, not only this app. No Docker volumes are used, and container logs are capped at 30 MB.
+There is one image tag, `agent-docs:latest`, which each build moves. The last line deletes the image it left behind, and nothing else. Each build also adds to Docker's build cache. `docker builder prune` clears that, but for everything on the machine, so use it only where nothing else builds images. No Docker volumes are used, and container logs are capped at 30 MB.
 
 ## Connecting an Agent via MCP
 
@@ -129,6 +131,7 @@ The limit is per username, not per network address, because behind a proxy every
 - **Commands:**
   - `AUTH_DISABLED=1 npm run dev` — run backend (`:4173`) + Vite dev server (`:5173`) without login locally
   - `npm run typecheck` — check both client and server TypeScript configs
+  - `scripts/set-login.sh` — ask for the person's username and password, store them in `.env`, and restart
   - `scripts/test-container.sh` — build and run a copy of the compose setup, then check restart, backup and restore (needs Docker and port 4173 free)
   - `npm test` — run Vitest unit and integration tests
   - `npm run test:ui` — run headless Playwright UI interaction tests (`0px` sheet invariance across file tree & comment toggles, `720px` proportional scaling, hover-to-handle bridge, macOS menu & Markdown highlight sync, mobile bottom-half drawer; slow and refused saves)
