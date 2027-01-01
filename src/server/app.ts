@@ -244,6 +244,11 @@ export function createApp({ store, authConfig, staticDir }: AppOptions) {
   });
 
   app.delete('/api/docs/:id', authGuard, (req, res, next) => {
+    // Deleting a document also deletes its revisions, so only a backup could undo it.
+    if (req.authUser!.authorType !== 'human') {
+      res.status(403).json({ error: 'Only a signed-in person can delete a document' });
+      return;
+    }
     try {
       store.deleteDocument(String(req.params.id));
       hub.broadcast({ type: 'doc_list_updated' });

@@ -22,7 +22,7 @@ agent-docs runs as a single self-hosted service backed by SQLite so documents, r
 
 ## Multi-Machine Access Over Tailscale
 
-Exposing the service via Tailscale Serve provides automatic HTTPS certificates without opening public ports. Application auth stays completely orthogonal to transport: browser sessions use a username/password cookie, and agents authenticate over MCP with a scoped bearer token.
+Exposing the service via Tailscale Serve provides automatic HTTPS certificates without opening public ports. Application auth stays completely orthogonal to transport: browser sessions use a username/password cookie, and agents authenticate over MCP with a bearer token.
 
 ## Comment Anchoring
 
@@ -37,7 +37,7 @@ tailscale serve --bg http://127.0.0.1:4173
 | --- | --- | --- |
 | Transport | Tailscale Serve (or reverse proxy) | HTTPS + multi-machine reachability |
 | Browser auth | Username/password + HttpOnly cookie | Human reading, commenting, editing |
-| Agent API | Scoped Bearer token | Streamable HTTP MCP & REST |
+| Agent API | Bearer token | Streamable HTTP MCP & REST |
 `;
 
 async function setViewMode(page, name) {
@@ -72,12 +72,12 @@ async function main() {
   const authDoc = store.createDocument({
     title: 'Auth and MCP',
     slug: 'auth-and-mcp',
-    content: '# Auth and MCP\n\nBrowser sessions use scrypt cookies; agents use scoped bearer tokens.\n',
+    content: '# Auth and MCP\n\nBrowser sessions use scrypt cookies; agents use bearer tokens.\n',
     folderId: archFolder.id,
     author: 'Claude',
   });
   store.createThread(authDoc.id, {
-    anchor: { exact: 'scoped bearer tokens', prefix: 'agents use ', suffix: '.', hintOffset: 50 },
+    anchor: { exact: 'bearer tokens', prefix: 'agents use ', suffix: '.', hintOffset: 50 },
     body: 'Document per-device token revocation.',
     author: 'Alex',
     authorType: 'human',

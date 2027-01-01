@@ -104,7 +104,7 @@ tailscale serve --bg http://127.0.0.1:4173
 | Surface | Primary use | Auth |
 | --- | --- | --- |
 | Browser UI | Reading, inline commenting, light editing | Username & password session cookie |
-| MCP / HTTP API | Agent drafts, targeted patches, thread replies | Scoped Bearer token |
+| MCP / HTTP API | Agent drafts, targeted patches, thread replies | Bearer token |
 `;
 
 export class DocStore {
