@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DocumentSummary, FolderRecord } from '../../shared/types';
-import { ChevronDownIcon, ChevronRightIcon, PinIcon, PopoverCaret } from './Icons';
+import { FolderMenu } from './FolderMenu';
+import { FolderNameInput } from './FolderNameInput';
+import { ChevronDownIcon, ChevronRightIcon, DotsIcon, PinIcon, PopoverCaret } from './Icons';
 
 interface Props {
   mode: 'popover' | 'docked';
@@ -14,6 +16,8 @@ interface Props {
   onSelectDoc: (docId: string) => void;
   onCreateDoc: (folderId: string | null) => Promise<void>;
   onCreateFolder: (name: string, parentId: string | null) => Promise<void>;
+  onRenameFolder: (folderId: string, name: string) => Promise<void>;
+  onDeleteFolder: (folder: FolderRecord) => void;
   onClosePopover: () => void;
 }
 
@@ -29,6 +33,8 @@ export function FileTree({
   onSelectDoc,
   onCreateDoc,
   onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
   onClosePopover,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -37,6 +43,9 @@ export function FileTree({
   const [folderNameDraft, setFolderNameDraft] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [folderMenu, setFolderMenu] = useState<{ folder: FolderRecord; at: { x: number; y: number } } | null>(null);
+  const closeFolderMenu = useCallback(() => setFolderMenu(null), []);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -97,21 +106,57 @@ export function FileTree({
     const isCollapsed = Boolean(collapsed[folder.id]);
     const childFolders = childrenByParent.get(folder.id) ?? [];
     const childDocs = docsByFolder.get(folder.id) ?? [];
+    const chevron = (
+      <span className="tree-chevron">
+        {isCollapsed ? <ChevronRightIcon size={10} /> : <ChevronDownIcon size={10} />}
+      </span>
+    );
 
     return (
       <div key={folder.id} className="tree-branch">
-        <button
-          type="button"
-          className="tree-folder-row"
-          style={{ paddingLeft: 10 + depth * 14 }}
-          aria-expanded={!isCollapsed}
-          onClick={() => toggleFolder(folder.id)}
-        >
-          <span className="tree-chevron">
-            {isCollapsed ? <ChevronRightIcon size={10} /> : <ChevronDownIcon size={10} />}
-          </span>
-          <span className="tree-folder-name">{folder.name}</span>
-        </button>
+        {renamingId === folder.id ? (
+          <div className="tree-folder-line">
+            <div className="tree-folder-row renaming" style={{ paddingLeft: 10 + depth * 14 }}>
+              {chevron}
+              <FolderNameInput
+                name={folder.name}
+                onSave={(name) => onRenameFolder(folder.id, name)}
+                onDone={() => setRenamingId(null)}
+              />
+            </div>
+          </div>
+        ) : (
+          <div
+            className={`tree-folder-line ${folderMenu?.folder.id === folder.id ? 'menu-open' : ''}`}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setFolderMenu({ folder, at: { x: e.clientX, y: e.clientY } });
+            }}
+          >
+            <button
+              type="button"
+              className="tree-folder-row"
+              style={{ paddingLeft: 10 + depth * 14 }}
+              aria-expanded={!isCollapsed}
+              onClick={() => toggleFolder(folder.id)}
+            >
+              {chevron}
+              <span className="tree-folder-name">{folder.name}</span>
+            </button>
+            <button
+              type="button"
+              className="tree-folder-menu-btn"
+              aria-label={`Options for folder ${folder.name}`}
+              aria-haspopup="menu"
+              onClick={(e) => {
+                const { left, bottom } = e.currentTarget.getBoundingClientRect();
+                setFolderMenu({ folder, at: { x: left, y: bottom + 2 } });
+              }}
+            >
+              <DotsIcon />
+            </button>
+          </div>
+        )}
 
         {!isCollapsed && (
           <div className="tree-children">
@@ -290,6 +335,16 @@ export function FileTree({
           <div className="tree-empty">No documents yet.</div>
         )}
       </div>
+
+      {folderMenu && (
+        <FolderMenu
+          folderName={folderMenu.folder.name}
+          at={folderMenu.at}
+          onRename={() => setRenamingId(folderMenu.folder.id)}
+          onDelete={() => onDeleteFolder(folderMenu.folder)}
+          onClose={closeFolderMenu}
+        />
+      )}
     </aside>
   );
 }

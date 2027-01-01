@@ -380,6 +380,46 @@ describe('server auth, REST API, and Streamable HTTP MCP', () => {
     expect(store.listFolders().length).toBe(foldersBefore);
   });
 
+  it('gives a folder a free name when deleting its parent would put it beside a namesake', () => {
+    const top = store.createFolder({ name: 'specs' });
+    const work = store.createFolder({ name: 'work' });
+    const names = ['Specs', 'specs 2', 'work', 'other'];
+    for (const name of names) store.createFolder({ name, parentId: work.id });
+    const long = 'x'.repeat(120);
+    store.createFolder({ name: long });
+    store.createFolder({ name: long, parentId: work.id });
+    store.deleteFolder(work.id);
+    const after = store.listFolders();
+    expect(after.every((f) => f.parentId === null)).toBe(true);
+    expect(after.map((f) => f.name).sort()).toEqual(
+      ['specs', 'Specs 3', 'specs 2', 'work', 'other', long, `${'x'.repeat(118)} 2`].sort(),
+    );
+    expect(() => store.updateFolder(top.id, { name: 'SPECS 2' })).toThrow('already exists');
+  });
+
+  it('refuses a name already taken, also when the folder being renamed has a namesake', () => {
+    const a = store.createFolder({ name: 'a' });
+    const b = store.createFolder({ name: 'b' });
+    // Left by versions that could put two of the same name side by side
+    (store as unknown as { db: { exec: (sql: string) => void } }).db.exec("UPDATE folders SET name = 'a' WHERE name = 'b'");
+    expect(() => store.updateFolder(a.id, { name: 'A' })).toThrow('already exists');
+    expect(() => store.updateFolder(b.id, { name: 'A' })).toThrow('already exists');
+    expect(store.updateFolder(b.id, { name: 'c' }).name).toBe('c');
+  });
+
+  it('lets an agent rename and delete folders, and keeps the documents', async () => {
+    const folder = store.createFolder({ name: 'draft' });
+    const doc = store.createDocument({ title: 'Kept', folderId: folder.id, author: 'Will' });
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await mcpCall('tools/call', { name, arguments: args })).result as { isError?: boolean };
+    expect((await call('rename_folder', { folder_id: folder.id, name: 'final' })).isError).toBeFalsy();
+    expect(store.getDocument(doc.id)!.folderPath).toEqual(['final']);
+    expect((await call('rename_folder', { folder_id: folder.id, name: 'a/b' })).isError).toBe(true);
+    expect((await call('delete_folder', { folder_id: folder.id })).isError).toBeFalsy();
+    expect(store.getDocument(doc.id)!.folderPath).toEqual([]);
+    expect((await call('delete_folder', { folder_id: folder.id })).isError).toBe(true);
+  });
+
   it('safely migrates a pre-existing database lacking folders and folder_id/owner_id columns', async () => {
     const { DatabaseSync } = await import('node:sqlite');
     const fs = await import('node:fs');

@@ -49,6 +49,41 @@ export function createMcpServer(store: DocStore, hub: LiveHub, author: string): 
   );
 
   server.tool(
+    'rename_folder',
+    'Rename a folder. The documents and folders in it stay in it.',
+    {
+      folder_id: z.string().describe('Folder ID, from list_documents'),
+      name: z.string().describe('New folder name'),
+    },
+    async ({ folder_id, name }) => {
+      try {
+        const folder = store.updateFolder(folder_id, { name });
+        hub.broadcast({ type: 'doc_list_updated' });
+        return { content: [{ type: 'text', text: JSON.stringify(folder, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'delete_folder',
+    'Delete a folder. No document is deleted: what is in the folder moves up one level. A subfolder whose name is taken there gets a number, such as "drafts 2".',
+    {
+      folder_id: z.string().describe('Folder ID, from list_documents'),
+    },
+    async ({ folder_id }) => {
+      try {
+        store.deleteFolder(folder_id);
+        hub.broadcast({ type: 'doc_list_updated' });
+        return { content: [{ type: 'text', text: `Deleted folder ${folder_id}` }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
     'read_document',
     'Read a document by ID or slug. Returns clean Markdown plus an annotated view with open inline comment threads injected right at their anchored text.',
     {

@@ -3,7 +3,7 @@
 A calm, self-hosted collaborative Markdown document editor built for human–agent writing and inline commenting loops.
 
 - **Reading first, commenting second, editing third:** Physical `780px` paper sheet on a calm desk (`624px` document measure, `2px` radius, `28px` top gap) that scales proportionally on narrow desktops (`640–828px`) instead of reflowing text, shifts `0px` across all panel and comment toggles, keeps fixed-width `292px` comment cards floating on the right, and switches below `640px` to a mobile flow with a bottom-half right slide-in comments drawer.
-- **Dockable file tree & macOS-style menu:** Collapsible folder tree (`244px`) backed by a single-canonical-parent `folders` SQLite schema, toggling via a pin icon between docked sidebar and triangle-pointed popover with a `+ New | ▾` split button (`New document`, `New folder`). Document actions (`View ▸ Rich / Markdown`, `Move to ▸`, `Copy Markdown`, `Export .md`, `Delete document`, `Sign out`) live inside a compact `⋯` menu.
+- **Dockable file tree & macOS-style menu:** Collapsible folder tree (`244px`) backed by a single-canonical-parent `folders` SQLite schema, toggling via a pin icon between docked sidebar and triangle-pointed popover with a `+ New | ▾` split button (`New document`, `New folder`). Right-click a folder, or use its `⋯` button, to rename or delete it. Document actions (`View ▸ Rich / Markdown`, `Move to ▸`, `Copy Markdown`, `Export .md`, `Delete document`, `Sign out`) live inside a compact `⋯` menu.
 - **Rich & Raw Markdown modes:** Switch cleanly (`⋯ → View ▸`) between a TipTap WYSIWYG view (with buried `⋮⋮` block controls) and a syntax-highlighted monospaced Markdown editor (CodeMirror 6) while keeping pure yellow comments highlighted in place via an AST source map.
 - **Clean Markdown source of truth:** Documents, revision snapshots, and sidecar W3C text-quote anchors (`exact`, `prefix`, `suffix`, `hintOffset`) live in one SQLite database (WAL mode). Raw `.md` content stays free of proprietary HTML spans.
 - **Unsaved text survives a crash:** Text the server does not have yet is also kept in the browser's storage. After a crash it is put back and saved when the page is next opened. If someone else changed the document since, it is shown as a conflict, not written over their change.
@@ -95,6 +95,7 @@ Available MCP tools:
 - `create_folder` — create a folder (optionally nested inside `parent_id`)
 - `read_document` — returns clean Markdown + `annotatedMarkdown` with open `<comment-thread>` blocks injected inline
 - `create_document` — create a new Markdown document (optionally inside a `folder_id` or `folder_path`)
+- `rename_folder`, `delete_folder` — rename a folder, or delete it and move what is in it up one level
 - `move_document` — move a document into a folder by path, creating the folder if needed
 - `edit_document` — apply targeted `{ old_string, new_string }` patches (with optional `expected_revision` check) or full content replacement
 - `add_comment`, `reply_to_comment`, `resolve_comment`, `reopen_comment`
@@ -135,6 +136,6 @@ The limit is per username, not per network address, because behind a proxy every
   - `scripts/set-login.sh` — ask for the person's username and password, store them in `.env`, and restart
   - `scripts/test-container.sh` — build and run a copy of the compose setup, then check restart, backup and restore (needs Docker and port 4173 free)
   - `npm test` — run Vitest unit and integration tests
-  - `npm run test:ui` — run headless Playwright UI interaction tests (`0px` sheet invariance across file tree & comment toggles, `720px` proportional scaling, hover-to-handle bridge, macOS menu & Markdown highlight sync, mobile bottom-half drawer; slow and refused saves, and a browser crash)
+  - `npm run test:ui` — run headless Playwright UI interaction tests (`0px` sheet invariance across file tree & comment toggles, `720px` proportional scaling, hover-to-handle bridge, macOS menu & Markdown highlight sync, mobile bottom-half drawer; slow and refused saves, and a browser crash; renaming and deleting folders)
   - `npm run build` — build frontend (`dist/web`) and server (`dist/server`)
   - `npm run render:screenshots` — run built server, assert `0px` layout shift on commenting, and write wide/laptop/scaled/mobile screenshots to `docs/renders/`

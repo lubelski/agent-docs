@@ -554,6 +554,107 @@ select {
   color: var(--text-primary);
 }
 
+/* The menu button has its room in every row, so showing it moves nothing */
+.tree-folder-line {
+  position: relative;
+}
+
+.tree-folder-line .tree-folder-row {
+  padding-right: 30px;
+}
+
+.tree-folder-line:hover .tree-folder-row,
+.tree-folder-line.menu-open .tree-folder-row {
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+}
+
+.tree-folder-menu-btn {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  width: 24px;
+  height: 23px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.tree-folder-line:hover .tree-folder-menu-btn,
+.tree-folder-line.menu-open .tree-folder-menu-btn,
+.tree-folder-menu-btn:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tree-folder-menu-btn {
+    opacity: 1;
+  }
+}
+
+.tree-folder-menu-btn:hover {
+  color: var(--text-primary);
+}
+
+.tree-folder-line .tree-folder-row.renaming {
+  padding-right: 4px;
+  cursor: default;
+}
+
+/* Its border and padding reach outside the text, so the name stays where it was */
+.tree-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 23px;
+  margin-left: -5px;
+  padding: 0 4px;
+  border: 1px solid var(--text-primary);
+  border-radius: 4px;
+  background: var(--surface-page);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  outline: none;
+  user-select: text;
+}
+
+.tree-rename-input[aria-invalid='true'] {
+  border-color: var(--text-danger);
+}
+
+/* Laid over the rows below, so they stay still */
+.tree-rename-error {
+  position: absolute;
+  top: 100%;
+  left: 8px;
+  right: 4px;
+  z-index: 1;
+  padding: 4px 7px;
+  border: 1px solid var(--border-popover);
+  border-radius: 4px;
+  background: var(--surface-page);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.1);
+  color: var(--text-danger);
+  font-size: 11.5px;
+}
+
+.folder-menu {
+  position: fixed;
+  width: 160px;
+  padding: 5px;
+  background: var(--surface-page);
+  border: 1px solid var(--border-popover);
+  border-radius: 7px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.13), 0 1px 3px rgba(0, 0, 0, 0.06);
+  z-index: 55;
+}
+
 .tree-chevron {
   width: 12px;
   height: 12px;

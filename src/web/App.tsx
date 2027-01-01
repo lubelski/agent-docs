@@ -347,6 +347,27 @@ export function App() {
     await refreshDocList();
   };
 
+  const handleRenameFolder = async (id: string, name: string) => {
+    await api.updateFolder(id, { name });
+    await refreshDocList();
+  };
+
+  const handleDeleteFolder = async (folder: FolderRecord) => {
+    const isEmpty = !docs.some((d) => d.folderId === folder.id) && !folders.some((f) => f.parentId === folder.id);
+    const parent = folders.find((f) => f.id === folder.parentId);
+    const question = isEmpty
+      ? `Delete the empty folder “${folder.name}”?`
+      : `Delete the folder “${folder.name}”? What is in it is kept, and moves to ${parent ? `“${parent.name}”` : 'the top level'}.`;
+    if (!window.confirm(question)) return;
+    try {
+      await api.deleteFolder(folder.id);
+    } catch (err) {
+      // 404: someone else deleted it first
+      if (errorStatus(err) !== 404) window.alert(`The folder was not deleted. ${(err as Error).message}`);
+    }
+    await refreshDocList();
+  };
+
   const handleMoveDocument = async (folderId: string | null) => {
     if (!activeDoc) return;
     await api.updateDoc(activeDoc.id, { folderId });
@@ -685,6 +706,8 @@ export function App() {
             onSelectDoc={(id) => void loadDoc(id)}
             onCreateDoc={handleNewDoc}
             onCreateFolder={handleNewFolder}
+            onRenameFolder={handleRenameFolder}
+            onDeleteFolder={(folder) => void handleDeleteFolder(folder)}
             onClosePopover={() => setFilesMode('closed')}
           />
         )}
