@@ -24,6 +24,11 @@ async function until(check, message, tries = 60) {
   assert.fail(message);
 }
 
+async function untilAsync(check, message, tries = 20) {
+  for (let i = 0; i < tries; i++) if (await check()) return;
+  assert.fail(message);
+}
+
 const store = new DocStore(':memory:');
 const { server, hub } = createApp({
   store,
@@ -116,7 +121,11 @@ try {
 
   await scenario('A save leaves the cursor in the middle of the text', async (t) => {
     await t.typeAtEnd('');
-    await t.page.keyboard.press('Home');
+    // Right after a click, the browser now and then ignores the key
+    await untilAsync(async () => {
+      await t.page.keyboard.press('Home');
+      return t.page.evaluate(() => getSelection().anchorOffset === 0);
+    }, 'The cursor did not move');
     await t.page.keyboard.type('X');
     await until(() => /XAlpha/.test(t.stored(t.first)), 'Not saved');
     await t.page.waitForTimeout(300);
