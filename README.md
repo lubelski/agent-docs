@@ -62,10 +62,10 @@ docker compose exec agent-docs node dist/server/server/cli.js backup
 old="$(docker image inspect -f '{{.Id}}' agent-docs:latest)"
 git pull --ff-only
 docker compose up -d --build --wait
-[ "$old" = "$(docker image inspect -f '{{.Id}}' agent-docs:latest)" ] || docker image rm "$old"
+[ "$old" = "$(docker image inspect -f '{{.Id}}' agent-docs:latest)" ] || docker image rm "$old" 2> /dev/null || true
 ```
 
-There is one image tag, `agent-docs:latest`, which each build moves. The last line deletes the image it left behind, and nothing else. Each build also adds to Docker's build cache. `docker builder prune` clears that, but for everything on the machine, so use it only where nothing else builds images. No Docker volumes are used, and container logs are capped at 30 MB.
+There is one image tag, `agent-docs:latest`, which each build moves. The last line deletes the image it left behind, and nothing else. On newer Docker installs the image is already gone by then, which is fine. Each build also adds to Docker's build cache. `docker builder prune` clears that, but for everything on the machine, so use it only where nothing else builds images. No Docker volumes are used, and container logs are capped at 30 MB.
 
 ## Connecting an Agent via MCP
 
