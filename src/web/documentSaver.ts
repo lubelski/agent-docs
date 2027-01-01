@@ -10,6 +10,8 @@ interface Entry {
   draft: string | null;
   /** Text on its way to the server. */
   sending: string | null;
+  /** Text last sent without an answer, so the server may have it. */
+  sent: string | null;
   timer: ReturnType<typeof setTimeout> | null;
   saving: Promise<void> | null;
   /** The last save did not go through. */
@@ -23,6 +25,8 @@ export interface DocumentSaverOptions<T extends SavedDocument> {
   /** `hasNewerText` is true when more was typed while this save was on its way. */
   onSaved: (docId: string, saved: T, hasNewerText: boolean) => void;
   onError: (docId: string, error: unknown) => void;
+  /** The unsaved text of a document changed, or is no longer unsaved. */
+  onUnsavedChange?: (docId: string) => void;
   /** Whether to send the same text again after `retryMs`. */
   shouldRetry: (error: unknown) => boolean;
   /** Whether a save of this text finishes even if the page closes. */
@@ -42,7 +46,7 @@ export class DocumentSaver<T extends SavedDocument> {
   edit(docId: string, content: string, revision: number): void {
     let entry = this.entries.get(docId);
     if (!entry) {
-      entry = { revision, draft: null, sending: null, timer: null, saving: null, failed: false };
+      entry = { revision, draft: null, sending: null, sent: null, timer: null, saving: null, failed: false };
       this.entries.set(docId, entry);
     }
     // While text is unsaved, it still builds on the revision it started from
@@ -50,6 +54,13 @@ export class DocumentSaver<T extends SavedDocument> {
     entry.draft = content;
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = setTimeout(() => void this.flush(docId), this.options.delayMs);
+    this.options.onUnsavedChange?.(docId);
+  }
+
+  /** Takes over text an earlier page left unsaved, on exactly the revision it was written on. */
+  restore(docId: string, content: string, revision: number): void {
+    this.discard(docId);
+    this.edit(docId, content, revision);
   }
 
   /** Saves what is waiting now. Failures go to `onError`, and the text is kept. */
@@ -80,10 +91,10 @@ export class DocumentSaver<T extends SavedDocument> {
   }
 
   /** The newest text the server has not confirmed, with the revision it builds on. */
-  unsaved(docId: string): { content: string; revision: number } | null {
+  unsaved(docId: string): { content: string; revision: number; sent: string | null } | null {
     const entry = this.entries.get(docId);
     const content = entry?.draft ?? entry?.sending ?? null;
-    return entry && content !== null ? { content, revision: entry.revision } : null;
+    return entry && content !== null ? { content, revision: entry.revision, sent: entry.sent } : null;
   }
 
   isBusy(docId: string): boolean {
@@ -95,11 +106,14 @@ export class DocumentSaver<T extends SavedDocument> {
     const entry = this.entries.get(docId);
     if (entry?.timer) clearTimeout(entry.timer);
     this.entries.delete(docId);
+    this.options.onUnsavedChange?.(docId);
   }
 
   private async saveDraft(docId: string, entry: Entry, content: string): Promise<void> {
     entry.draft = null;
     entry.sending = content;
+    entry.sent = content;
+    this.options.onUnsavedChange?.(docId);
     let saved: T;
     try {
       saved = await this.options.save(docId, content, entry.revision);
@@ -117,8 +131,11 @@ export class DocumentSaver<T extends SavedDocument> {
     }
     entry.saving = null;
     entry.sending = null;
+    entry.sent = null;
     entry.failed = false;
     entry.revision = saved.revision;
-    if (this.entries.get(docId) === entry) this.options.onSaved(docId, saved, entry.draft !== null);
+    if (this.entries.get(docId) !== entry) return;
+    this.options.onUnsavedChange?.(docId);
+    this.options.onSaved(docId, saved, entry.draft !== null);
   }
 }

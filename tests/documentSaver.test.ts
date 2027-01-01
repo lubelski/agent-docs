@@ -91,7 +91,7 @@ describe('DocumentSaver', () => {
     calls[0].fail(new Error('conflict'));
     await pass(0);
     expect(errors).toEqual(['a']);
-    expect(saver.unsaved('a')).toEqual({ content: 'mine', revision: 1 });
+    expect(saver.unsaved('a')).toEqual({ content: 'mine', revision: 1, sent: 'mine' });
 
     saver.edit('a', 'mine too', 2);
     await pass(650);
@@ -143,6 +143,29 @@ describe('DocumentSaver', () => {
     await pass(1000);
     expect(calls).toHaveLength(1);
     expect(saved).toEqual([]);
+    expect(saver.unsaved('a')).toBeNull();
+  });
+
+  it('puts restored text on the revision it was written on, even after later saves here', async () => {
+    saver.edit('a', 'one', 5);
+    await pass(650);
+    calls[0].succeed();
+    await pass(0);
+    saver.restore('a', 'from before the crash', 3);
+    await pass(650);
+    expect(calls[1]).toMatchObject({ content: 'from before the crash', expectedRevision: 3 });
+  });
+
+  it('remembers text sent without an answer, until a save goes through', async () => {
+    saver.edit('a', 'one', 1);
+    await pass(650);
+    calls[0].fail(new Error('offline'));
+    await pass(0);
+    saver.edit('a', 'one two', 1);
+    expect(saver.unsaved('a')).toEqual({ content: 'one two', revision: 1, sent: 'one' });
+    await pass(650);
+    calls[1].succeed();
+    await pass(0);
     expect(saver.unsaved('a')).toBeNull();
   });
 });

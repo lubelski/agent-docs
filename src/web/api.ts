@@ -74,6 +74,9 @@ export const api = {
   getDoc: (id: string) =>
     request<{ document: DocumentRecord; threads: CommentThread[] }>(`/api/docs/${encodeURIComponent(id)}`),
 
+  getRevision: (id: string, revision: number) =>
+    request<{ revision: number; content: string }>(`/api/docs/${encodeURIComponent(id)}/revisions/${revision}`),
+
   updateDoc: (id: string, input: { content?: string; title?: string; folderId?: string | null; expectedRevision?: number }) =>
     request<{ document: DocumentRecord; threads: CommentThread[] }>(`/api/docs/${encodeURIComponent(id)}`, {
       method: 'PATCH',

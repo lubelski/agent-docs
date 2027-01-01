@@ -6,6 +6,7 @@ A calm, self-hosted collaborative Markdown document editor built for human–age
 - **Dockable file tree & macOS-style menu:** Collapsible folder tree (`244px`) backed by a single-canonical-parent `folders` SQLite schema, toggling via a pin icon between docked sidebar and triangle-pointed popover with a `+ New | ▾` split button (`New document`, `New folder`). Document actions (`View ▸ Rich / Markdown`, `Move to ▸`, `Copy Markdown`, `Export .md`, `Delete document`, `Sign out`) live inside a compact `⋯` menu.
 - **Rich & Raw Markdown modes:** Switch cleanly (`⋯ → View ▸`) between a TipTap WYSIWYG view (with buried `⋮⋮` block controls) and a syntax-highlighted monospaced Markdown editor (CodeMirror 6) while keeping pure yellow comments highlighted in place via an AST source map.
 - **Clean Markdown source of truth:** Documents, revision snapshots, and sidecar W3C text-quote anchors (`exact`, `prefix`, `suffix`, `hintOffset`) live in one SQLite database (WAL mode). Raw `.md` content stays free of proprietary HTML spans.
+- **Unsaved text survives a crash:** Text the server does not have yet is also kept in the browser's storage. After a crash it is put back and saved when the page is next opened. If someone else changed the document since, it is shown as a conflict, not written over their change.
 - **Built-in Streamable HTTP MCP server (`/mcp`):** Agents read documents with open comment threads injected inline right at their anchored text, apply targeted search/replace patches, reply to threads, and resolve/reopen comments.
 - **Orthogonal auth & Tailscale-friendly deployment:** Single Docker container bound to `127.0.0.1:4173`. App auth (scrypt username/password cookies for humans, scoped bearer tokens for agents) is completely independent of your network transport (`tailscale serve`, reverse proxy, or localhost).
 
@@ -134,6 +135,6 @@ The limit is per username, not per network address, because behind a proxy every
   - `scripts/set-login.sh` — ask for the person's username and password, store them in `.env`, and restart
   - `scripts/test-container.sh` — build and run a copy of the compose setup, then check restart, backup and restore (needs Docker and port 4173 free)
   - `npm test` — run Vitest unit and integration tests
-  - `npm run test:ui` — run headless Playwright UI interaction tests (`0px` sheet invariance across file tree & comment toggles, `720px` proportional scaling, hover-to-handle bridge, macOS menu & Markdown highlight sync, mobile bottom-half drawer; slow and refused saves)
+  - `npm run test:ui` — run headless Playwright UI interaction tests (`0px` sheet invariance across file tree & comment toggles, `720px` proportional scaling, hover-to-handle bridge, macOS menu & Markdown highlight sync, mobile bottom-half drawer; slow and refused saves, and a browser crash)
   - `npm run build` — build frontend (`dist/web`) and server (`dist/server`)
   - `npm run render:screenshots` — run built server, assert `0px` layout shift on commenting, and write wide/laptop/scaled/mobile screenshots to `docs/renders/`

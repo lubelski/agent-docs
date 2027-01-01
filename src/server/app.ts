@@ -207,6 +207,16 @@ export function createApp({ store, authConfig, staticDir }: AppOptions) {
     });
   });
 
+  app.get('/api/docs/:id/revisions/:revision', authGuard, (req, res) => {
+    const revision = Number(req.params.revision);
+    const content = Number.isSafeInteger(revision) ? store.getRevisionContent(String(req.params.id), revision) : null;
+    if (content === null) {
+      res.status(404).json({ error: 'Revision not found' });
+      return;
+    }
+    res.json({ revision, content });
+  });
+
   app.patch('/api/docs/:id', authGuard, (req, res, next) => {
     try {
       const body = req.body ?? {};

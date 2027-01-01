@@ -1,15 +1,18 @@
 // What stays on screen, and what reaches the server, when saves are slow or refused.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { DocStore } from '../dist/server/server/db.js';
 import { createApp } from '../dist/server/server/app.js';
 
-async function launchBrowser() {
+async function launchBrowser(launch = (options) => chromium.launch(options)) {
   try {
-    return await chromium.launch();
+    return await launch({});
   } catch {
-    return await chromium.launch({ channel: 'chrome' });
+    return await launch({ channel: 'chrome' });
   }
 }
 
@@ -33,7 +36,7 @@ const browser = await launchBrowser();
 let failures = 0;
 
 async function scenario(name, run) {
-  if (process.env.ONLY && !name.includes(process.env.ONLY)) return;
+  if (process.env.ONLY && !new RegExp(process.env.ONLY).test(name)) return;
   const first = store.createDocument({ title: 'First', content: '# First\n\nAlpha', author: 'Alex' });
   const second = store.createDocument({ title: 'Second', content: '# Second\n\nBeta', author: 'Alex' });
   // Its own context, so that closing the page behaves like closing a tab
@@ -50,6 +53,7 @@ async function scenario(name, run) {
   });
   const t = {
     page,
+    context,
     first,
     second,
     delayReplies: (ms) => (replyDelay = ms),
@@ -181,6 +185,101 @@ try {
     await until(() => /Alpha one two/.test(t.stored(t.first)), `Stored: ${t.stored(t.first)}`);
     await t.page.locator('.conflict-pill').waitFor({ state: 'detached' });
   });
+
+  await scenario('Text saved as the page closed does not come back over a later change', async (t) => {
+    await t.page.unrouteAll();
+    await t.typeAtEnd(' last words');
+    await t.page.close({ runBeforeUnload: true });
+    await until(() => /Alpha last words/.test(t.stored(t.first)), `Stored: ${t.stored(t.first)}`);
+    store.updateDocument(t.first.id, { content: '# First\n\nTheirs', author: 'Claude' });
+    const page = await t.context.newPage();
+    await page.goto(baseUrl);
+    await page.locator('.tiptap-prose p:has-text("Theirs")').waitFor();
+    await page.waitForTimeout(900);
+    assert.equal(await page.locator('.conflict-pill').count(), 0, 'It conflicted with its own save');
+    assert.match(t.stored(t.first), /Theirs/);
+  });
+
+  await scenario('A second tab leaves unsaved text to the tab it is being written in', async (t) => {
+    await t.page.route('**/api/docs/*', (route) => route.abort());
+    await t.typeAtEnd(' offline');
+    await t.page.locator('.conflict-pill:has-text("Not saved")').waitFor();
+    await t.page.waitForTimeout(600);
+    const other = await t.context.newPage();
+    await other.goto(baseUrl);
+    await other.locator(`.file-tree >> text=${t.first.slug}.md`).click();
+    await other.locator('.tiptap-prose h1:has-text("First")').waitFor();
+    await other.waitForTimeout(900);
+    assert.doesNotMatch(await other.locator('.tiptap-prose').innerText(), /offline/);
+    await t.page.unrouteAll();
+    await until(() => /Alpha offline/.test(t.stored(t.first)), 'Not sent by its own tab', 140);
+    assert.equal(await t.page.locator('.conflict-pill').count(), 0);
+  });
+
+  // Kills the whole browser while the server can't be reached, then opens it again
+  const crash = (name, whileClosed, afterwards) =>
+    scenario(name, async (t) => {
+      const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-docs-crash-'));
+      const start = () =>
+        launchBrowser((options) =>
+          chromium.launchPersistentContext(profile, { ...options, viewport: { width: 1440, height: 820 } }),
+        );
+      let context = await start();
+      try {
+        let page = await context.newPage();
+        await page.goto(baseUrl);
+        await page.locator(`.file-tree >> text=${t.first.slug}.md`).click();
+        await page.locator('.tiptap-prose h1:has-text("First")').waitFor();
+        await page.route('**/api/docs/*', (route) => route.abort());
+        await page.locator('.tiptap-prose p').last().click();
+        await page.keyboard.press('End');
+        await page.keyboard.type(' before the crash');
+        await page.locator('.conflict-pill:has-text("Not saved")').waitFor();
+        await page.waitForTimeout(600);
+        execFileSync('pkill', ['-9', '-f', profile]);
+        await context.close().catch(() => {});
+        assert.doesNotMatch(t.stored(t.first), /crash/);
+        whileClosed(t);
+
+        context = await start();
+        page = await context.newPage();
+        await page.goto(baseUrl);
+        await page.locator('.tiptap-prose p:has-text("before the crash")').waitFor();
+        await afterwards(t, page);
+      } finally {
+        await context.close().catch(() => {});
+        fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+      }
+    });
+
+  await crash(
+    'Unsaved text survives a browser crash, and is saved when the page is next opened',
+    (t) => store.updateDocument(t.second.id, { content: '# Second\n\nNewer', author: 'Claude' }),
+    async (t, page) => {
+      await until(() => /Alpha before the crash/.test(t.stored(t.first)), `Stored: ${t.stored(t.first)}`);
+      await page.waitForTimeout(900);
+      assert.equal(await page.locator('.conflict-pill').count(), 0);
+      await page.reload();
+      await page.locator('.tiptap-prose p:has-text("before the crash")').waitFor();
+      assert.equal(await page.locator('.conflict-pill').count(), 0);
+    },
+  );
+
+  await crash(
+    "Text from before a crash does not replace someone else's later change",
+    (t) => store.updateDocument(t.first.id, { content: '# First\n\nTheirs', author: 'Claude' }),
+    async (t, page) => {
+      await page.locator('.conflict-pill:has-text("Updated remotely")').waitFor();
+      await page.waitForTimeout(900);
+      assert.match(t.stored(t.first), /Theirs/);
+      await page.locator('.conflict-pill').click();
+      await page.locator('.tiptap-prose p:has-text("Theirs")').waitFor();
+      await page.waitForTimeout(700);
+      await page.reload();
+      await page.locator('.tiptap-prose p:has-text("Theirs")').waitFor();
+      assert.equal(await page.locator('.conflict-pill').count(), 0, 'Discarded text came back');
+    },
+  );
 } finally {
   await browser.close();
   hub.close();
