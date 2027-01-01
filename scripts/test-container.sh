@@ -47,6 +47,14 @@ curl -fsS "$base/" | grep -q '<div id="root">' || fail "web page not served"
 api -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' "$base/mcp" | grep -q read_document || fail "MCP tools missing"
 
+echo "== The login can be changed"
+printf '%s\n' alex 'Alex B' 'new $pass "word" #1' 'new $pass "word" #1' | scripts/set-login.sh
+curl -fsS -H 'Content-Type: application/json' \
+  -d '{"username":"alex","password":"new $pass \"word\" #1"}' "$base/api/auth/login" | grep -q 'Alex B' || fail "new login refused"
+grep -q "^AGENT_DOCS_TOKEN='ad_test_token'" .env || fail "the token was lost"
+[ "$(stat -c %a .env)" = 600 ] || fail ".env is readable by others"
+if printf '%s\n' alex '' one two | scripts/set-login.sh 2> /dev/null; then fail "accepted two different passwords"; fi
+
 echo "== Data survives a recreate, and the container stops cleanly"
 api -o /dev/null -d '{"title":"Kept","slug":"kept","content":"# Kept"}' "$base/api/docs"
 docker compose stop --timeout 10
