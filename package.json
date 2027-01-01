@@ -16,6 +16,7 @@
     "test": "vitest run",
     "test:ui": "concurrently -g \"npm:test:ui:*\"",
     "test:ui:layout": "node scripts/test-ui.mjs",
+    "test:ui:folders": "node scripts/test-folders.mjs",
     "test:ui:saving": "node scripts/test-saving.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
     "render:screenshots": "node scripts/render-screenshots.mjs"

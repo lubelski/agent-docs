@@ -59,6 +59,8 @@ export class ValidationError extends Error {
   }
 }
 
+const MAX_FOLDER_NAME = 120;
+
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -273,7 +275,7 @@ export class DocStore {
   private validateFolderName(raw: string): string {
     const trimmed = raw.trim();
     if (!trimmed) throw new ValidationError('Folder name must be non-empty');
-    if (trimmed.length > 120) throw new ValidationError('Folder name is too long');
+    if (trimmed.length > MAX_FOLDER_NAME) throw new ValidationError('Folder name is too long');
     if (trimmed.includes('/') || trimmed.includes('\\')) {
       throw new ValidationError('Folder name cannot contain path separators');
     }
@@ -287,11 +289,11 @@ export class DocStore {
     const row = (
       parentId === null
         ? this.db
-            .prepare(`SELECT * FROM folders WHERE parent_id IS NULL AND LOWER(name) = LOWER(?) LIMIT 1`)
-            .get(name)
+            .prepare(`SELECT * FROM folders WHERE parent_id IS NULL AND LOWER(name) = LOWER(?) AND id IS NOT ? LIMIT 1`)
+            .get(name, excludeId ?? null)
         : this.db
-            .prepare(`SELECT * FROM folders WHERE parent_id = ? AND LOWER(name) = LOWER(?) LIMIT 1`)
-            .get(parentId, name)
+            .prepare(`SELECT * FROM folders WHERE parent_id = ? AND LOWER(name) = LOWER(?) AND id IS NOT ? LIMIT 1`)
+            .get(parentId, name, excludeId ?? null)
     ) as
       | {
           id: string;
@@ -303,7 +305,7 @@ export class DocStore {
         }
       | undefined;
 
-    if (!row || (excludeId && row.id === excludeId)) return null;
+    if (!row) return null;
     return {
       id: row.id,
       name: row.name,
@@ -427,6 +429,19 @@ export class DocStore {
     };
   }
 
+  /** The name a folder gets when its parent is deleted: its own, or "name 2" if that is taken there. */
+  private freeNameOneLevelUp(child: FolderRecord, parent: FolderRecord): string {
+    const takenAbove = (name: string) => this.findSiblingFolder(name, parent.parentId, parent.id) !== null;
+    if (!takenAbove(child.name)) return child.name;
+    for (let n = 2; ; n++) {
+      const suffix = ` ${n}`;
+      const name = child.name.slice(0, MAX_FOLDER_NAME - suffix.length) + suffix;
+      // A folder that is still to move up keeps its name if it can
+      if (!takenAbove(name) && !this.findSiblingFolder(name, parent.id, child.id)) return name;
+    }
+  }
+
+  /** Deletes a folder. What is in it moves up one level. */
   deleteFolder(id: string): void {
     const existing = this.getFolder(id);
     if (!existing) throw new NotFoundError(`Folder not found: ${id}`);
@@ -435,9 +450,10 @@ export class DocStore {
     this.db.exec('BEGIN');
     try {
       // Reparent child folders and documents to parent_id before deleting so nothing is destroyed
-      this.db
-        .prepare(`UPDATE folders SET parent_id = ?, updated_at = ? WHERE parent_id = ?`)
-        .run(existing.parentId, ts, id);
+      const moveUp = this.db.prepare(`UPDATE folders SET parent_id = ?, name = ?, updated_at = ? WHERE id = ?`);
+      for (const child of this.listFolders().filter((f) => f.parentId === id)) {
+        moveUp.run(existing.parentId, this.freeNameOneLevelUp(child, existing), ts, child.id);
+      }
       this.db
         .prepare(`UPDATE documents SET folder_id = ? WHERE folder_id = ?`)
         .run(existing.parentId, id);
